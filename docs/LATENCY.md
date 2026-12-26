@@ -1,0 +1,98 @@
+# Latency budget & measurements
+
+Goal (agreed): **the guide appears within 1 second after the interface changes**.
+
+- First plan: 1–2 s with the caption showing "正在思考步骤…" immediately.
+- Interface transitions: **p50 ≤ 0.8 s, p90 ≤ 1.5 s**.
+- Vision fallback only when the anchor cannot be matched locally: 1.5–2.5 s, with an instant "看到新界面，正在识别…" caption.
+
+## Why not "ask the vision model on every frame"
+
+A single vision call round-trip is typically 1.5–3 s (upload + prefill + decode), which is 2–3× the whole budget and cannot be improved by prompt tweaks alone. The design therefore moves the model **out of the transition path**:
+
+```
+            ┌──────────────── once per task ────────────────┐
+task + ───▶ │ vision model → plan: steps with text anchors │
+screenshot  └───────────────────────────────────────────────┘
+                               │ anchors (strings visible on screen)
+interface ──▶ capture diff ──▶ OCR (crop → full) ──▶ anchor match ──▶ cursor + caption
+ change       ~30 ms           ~130 / ~330 ms         1–3 ms           ~15–25 ms
+                               │ miss
+                               └──▶ vision fallback (1.5–2.5 s) + immediate "识别中" caption
+```
+
+## Measured numbers
+
+Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), DSH desktop 0.3.0-rc.5, Windows OCR `zh-Hans-CN`, Node 22, `koffi` 3.5.1.
+
+| Stage | Measurement | Notes |
+|---|---|---|
+| Helper cold start (`init`) | 149 ms | incl. DPI setup, DIBs, first capture |
+| Screen capture (BitBlt virtual desktop 2560×1600) | 24–35 ms | `capture-frame` |
+| Fingerprint diff (full BitBlt + 40×24 StretchBlt) | 27–46 ms | only when input was recent |
+| Idle check (`GetLastInputInfo`) | 0.002 ms | idle > 2.5 s → diff skipped entirely |
+| Foreground-crop OCR (2163×1353) | **126–131 ms** | common case: target inside the active window |
+| Full-screen OCR (2560×1600) | 326–392 ms | when the target is outside the foreground crop |
+| Anchor match (`findAnchor`, ~50 lines) | 1–3 ms | pure JS |
+| GuideCursor render | 3.1 ms / frame | 30 fps timer, precomputed distance field + SDF masks |
+| Caption compose | 33 ms first, ~10 ms new step, 0.004 ms cached | GDI text masks cached |
+| JPEG encode 1280×800 q72 | 90–100 ms | planner / fallback only |
+| **Interface transition, OCR path** | **p50 333 ms · p90 348 ms** | 3 transitions, `scripts/dev-demo.mjs` on the real desktop (anchors outside the foreground window → full OCR each time) |
+| Interface transition, crop-OCR path (target inside active window) | ≈ capture 30 + crop OCR 130 + match 2 + draw 25 ≈ **190 ms** (expected from component measurements) | not separately measured end-to-end in the dry run |
+| Vision fallback transition | model dependent (target 1.5–2.5 s) + ~0.2 s local | measured only with a stub model in tests |
+
+> Honest caveat: the dry run uses a stub planner (0 ms), so **planner latency is not included** in the numbers above. Planner latency equals one vision call with `reasoningEffort: low` on the user's configured model; the caption shows "正在思考步骤…" immediately so the UI reacts within ~150 ms of `start()` regardless.
+
+## Where the budget goes (typical transition, target inside active window)
+
+| Step | Time | Cumulative |
+|---|---|---|
+| Watch tick notices the change (avg half of 140 ms interval) | ~70 ms | 70 ms |
+| Settle wait (`settleMs`) | 120 ms | 190 ms |
+| Capture frame (raw BGRA) | ~30 ms | 220 ms |
+| OCR foreground crop | ~130 ms | 350 ms |
+| Anchor match | ~2 ms | 352 ms |
+| Caption compose (new step) + cursor first frame | ~25 ms | ~377 ms |
+| Baseline reset after drawing | ~30 ms | (off the critical path, runs after the cursor is visible) |
+
+The cursor is presented **before** the baseline reset, so the user sees it at ~0.38 s.
+
+## Optimizations that make it hold
+
+1. **Plan once, ground locally** — the model writes each step's target as literal on-screen text; OCR + string matching turns that into coordinates in milliseconds.
+2. **Two-stage OCR** — crop to the foreground window first (≈130 ms, less clutter, better accuracy); full frame only when the crop yields nothing.
+3. **Idle fast path** — `GetLastInputInfo`; if the user hasn't touched mouse/keyboard for `idleSkipMs` (2.5 s), `capture-diff` returns without reading the screen. Between actions the watch loop costs microseconds per tick.
+4. **Self-overlay immunity** — after every caption/cursor update the helper re-baselines the fingerprint (`capture-diff {reset:true}`) and the engine ignores changes for `suppressMs` (320 ms); mutations are counted (`_mutating`) so the watch tick never races an overlay update. Without this, drawing the caption itself looked like a screen change.
+5. **Precomputation** — cursor distance field, annulus pixel list, arrow fill/outline/shadow masks are built once per radius; caption frames are cached by content (hover variants included); text glyph masks are cached per string.
+6. **Warm-up** — the helper starts the Python OCR worker during `init`, so the first OCR does not pay the ~0.8–1.5 s interpreter + winrt import cost.
+7. **Cheap change detection** — 40×24 HALFTONE fingerprint (mean luminance delta), threshold 0.02; a 150 ms poll interval with a ~30 ms cost only while the user is active.
+8. **Early feedback everywhere** — `start()` shows the thinking caption before the planner call; transitions show "看到新界面，正在识别" immediately; fallback paths always have a caption on screen before the model is called.
+
+## Reproduce
+
+```bash
+npm run setup:ocr                 # once: private venv with winrt OCR bindings
+node scripts/dev-demo.mjs         # real screen, live OCR anchors, stub planner
+node scripts/smoke-helper.mjs     # helper protocol + timings (capture / OCR / JPEG)
+```
+
+`dev-demo.mjs` prints a `latency` block:
+
+```json
+{ "count": 3, "p50Ms": 333, "p90Ms": 348,
+  "transitions": [ { "step": 1, "source": "ocr", "totalMs": 333, "ocrMs": 329, "matchMs": 1, "visionMs": 0 }, ... ] }
+```
+
+Acceptance thresholds checked by the demo: `grounded: true`, every transition `source: "ocr"`, `p50Ms < 1000`.
+
+## Tuning knobs
+
+| Setting | Effect |
+|---|---|
+| `watchIntervalMs` (140) | lower → faster detection, more CPU while active |
+| `settleMs` (120) | lower → faster, but may OCR mid-animation (a retry after `retrySettleMs` compensates) |
+| `changeThreshold` (0.02) | lower → catches smaller changes (checkbox tick), more false positives |
+| `idleSkipMs` (2500) | higher → more idle skipping; lower → catches animation-driven changes sooner |
+| `suppressMs` (320) | window after own overlay updates during which changes are absorbed |
+| `reasoningEffort` (`low`) | planner / fallback latency vs quality |
+| `maxWidth`/`quality` for planner JPEG | 1280 / 72 → 1024 / 70 saves ~30 ms if planner upload is the bottleneck |

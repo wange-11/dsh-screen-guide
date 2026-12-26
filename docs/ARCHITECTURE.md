@@ -1,0 +1,204 @@
+# Architecture
+
+`dsh-screen-guide` has three cooperating parts:
+
+1. **Host plugin** (`lib/`) — runs inside the DSH (Cordis) host process. Registers agent tools, serves local HTTP routes, injects the status pill, and runs `GuideEngine`.
+2. **Native helper** (`helper/`) — a long-lived Node child process that owns everything needing Win32: screen capture, the layered overlay windows (cursor + caption), foreground inspection, click/hotkey polling, and the OCR worker.
+3. **OCR worker** (`helper/ocr-worker.py`) — Python process using `Windows.Media.Ocr` through `winrt-*` packages in a private venv.
+
+```
+┌──────────────────────── DSH host (Cordis) ────────────────────────┐
+│ lib/index.js   apply(ctx, config)                                  │
+│   ├─ tools.register(screen_guide_start|status|control|setup)       │
+│   ├─ ctx.inject(['webServer']) → lib/routes.js                     │
+│   ├─ ctx.on('webserver/index-inject') → inject /dsh-screen-guide/pill.js
+│   └─ GuideEngine (lib/engine.js)                                   │
+│         ├─ VisionLLM (lib/llm.js) → ctx.llm.stream + ctx.attachments
+│         ├─ text.js findAnchor()   (pure, unit-tested)              │
+│         └─ HelperClient (lib/helper-client.js)                     │
+└──────────────┬─────────────────────────────────────────────────────┘
+               │ JSON-lines over stdin/stdout (helper/index.js)
+┌──────────────▼─────────────────────────────────────────────────────┐
+│ helper/                                                            │
+│   capture.js  ScreenCapturer: DIB BitBlt + 40×24 fingerprint       │
+│   cursor.js   GuideCursor: SDF-rendered animated pointer           │
+│   caption.js  CaptionWindow: dots/keycaps/buttons/animated dots    │
+│   render.js   Canvas (premultiplied BGRA) + GDI text rasterizer    │
+│   windows.js  LayeredWindow: WS_EX_LAYERED + UpdateLayeredWindow   │
+│   win32.js    koffi bindings (user32/gdi32/kernel32)               │
+│   ocr-client.js ── spawn ──▶ ocr-worker.py (Windows.Media.Ocr)     │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+## Host plugin
+
+`apply(root, config)` in `lib/index.js`:
+
+- `normalizeConfig(config)` clamps and validates every setting (`lib/config.js`).
+- Creates the ring-buffer logger (`~/.dsh-screen-guide/guide.log`, 400 lines, events/timings only).
+- Creates `HelperClient`, `VisionLLM`, `GuideEngine`.
+- Registers four tools via `ctx.tools.register` (falls back to `ctx.inject(['tools'])` if the service appears later).
+- On `webServer` availability registers routes (`lib/routes.js`).
+- Listens to `webserver/index-inject` and appends one `script` row that loads `/dsh-screen-guide/pill.js` (idempotent, wrapped in try/catch so it can never break the host UI).
+- `ctx.on('dispose')` tears everything down (engine timers, helper shutdown, route disposers).
+
+### Tools (`lib/tools.js`)
+
+| Tool | Parameters | Notes |
+|---|---|---|
+| `screen_guide_start` | `task` (required), `app` | Calls `engine.start()`; returns plan summary, first step, latency; `render` produces a Chinese summary for the chat model |
+| `screen_guide_status` | — | `engine.status()` |
+| `screen_guide_control` | `action`: next / retry / pause / resume / stop | `engine.control()` |
+| `screen_guide_setup` | `action`: check / install | Checks helper OCR info or runs `scripts/setup-ocr.mjs` |
+
+### GuideEngine state machine (`lib/engine.js`)
+
+States: `idle → planning → guiding ⇄ paused → finished | error`.
+
+```
+start(task)
+  ├─ caption: thinking "正在思考步骤"
+  ├─ capture frame (raw + 1280px JPEG) + foreground info
+  ├─ VisionLLM.ask(PLANNER_SYSTEM, prompt, jpeg)        ← only model call of the planning phase
+  ├─ normalizePlan(parseJsonLoose(text))
+  ├─ ground step 0 on the SAME frame (no extra capture)
+  ├─ start watch loop (setInterval watchIntervalMs)
+  └─ schedule escalation timers (escalateMs, escalate2Ms)
+```
+
+Watch loop (`_watchTick`, guarded by `_watchBusy`, `_changeBusy`, `_mutating`):
+
+```
+helper.capture-diff { idleSkipMs }
+  changed < threshold  → maybe _checkSensitive() (throttled 800 ms)
+  changed ≥ threshold  → _handleChange()
+        settle wait → capture frame + foreground → _ocrTwoStage()
+        curInfo  = findAnchor(step.anchor,       threshold 0.50)
+        nextInfo = findAnchor(nextStep.anchor,   threshold 0.72)
+        advance   = next && ((nextInfo && (big || !curInfo)) || (big && !curInfo))
+        finalDone = !next && big && !curInfo
+        else if big && !curInfo → re-ground same step (new dialog/popup)
+        else if curInfo → move cursor if it shifted > 12 px
+```
+
+`_ocrTwoStage(frame, fg, evaluate)`:
+
+1. Crop to the foreground window (if it covers < 88% of the frame and is at least 160×80) → OCR crop. Coordinates are offset back to screen space.
+2. If `evaluate(lines)` found nothing → OCR the full frame.
+
+`_resolveStep` combines OCR (crop → full) with the vision fallback (`FALLBACK_SYSTEM`, 0..1000 coordinates scaled to the JPEG size plus the frame origin). Latency of each transition is recorded in `s.transitions` (`source`, `ocrMs`, `matchMs`, `visionMs`, `totalMs`); `status()` exposes p50/p90.
+
+Click handling:
+
+- Helper polls `GetAsyncKeyState(VK_LBUTTON)` every 25 ms and emits `{event:'click', x, y}`.
+- `_onGlobalClick`: inside the anchor rect (+10 px) or within `max(46, ringRadius*1.25)` px → schedule `_verifyAfterClick` after 380 ms (capture + OCR; advance if next anchor appears / current disappeared).
+- Outside → gentle correction caption ("这里不是目标位置…") + re-emphasize cursor (throttled 4.5 s).
+- Caption buttons arrive as `caption-click` events (`next` / `retry` / `stop` / `resume`); global clicks within 300 ms after a caption click are ignored.
+
+Escalation:
+
+- `_escalate(2)`: caption `why` becomes "完成后：…" (or fallback), cursor emphasis 2.
+- `_escalate(3)`: caption title becomes "目标：…", `why` merges hint + position + expectation, cursor emphasis 3.
+- Any advance/retry/next resets the timers.
+
+Sensitive windows: every ~800 ms (only when the diff is quiet) `foreground()` is compared against `sensitivePatterns`; hit → `pause({reason:'sensitive'})`; leaving → auto `resume`.
+
+Finish: `_finish(kind, message)` hides the cursor, shows the review caption (green check badge for `done`), records a summary, and auto-hides after 9 s.
+
+## Native helper (`helper/`)
+
+### Protocol (JSON-lines on stdio)
+
+Requests `{ id, cmd, ...args }` → responses `{ id, ok, ... }`; unsolicited events `{ event, ... }`.
+
+| Command | Args | Response |
+|---|---|---|
+| `init` | `config {dataDir, pythonPath, ocr, accent, ringRadius, pauseHotkey}` | metrics, scale, hotkey VKs; warms OCR worker |
+| `ping` | — | `{ok, pong, version}` |
+| `info` | — | scale, metrics, work area, foreground, OCR info |
+| `foreground` | — | `{foreground:{hwnd,pid,title,exe,process,rect}}` |
+| `capture-diff` | `{reset?, idleSkipMs?}` | `{changed, raw, ms, idle?}` — `reset` re-baselines, `idleSkipMs` skips capture when idle |
+| `capture-frame` | `{jpeg?, maxWidth?, quality?}` | raw BGRA frame path, size, optional base64 JPEG |
+| `ocr` | `{path?, width?, height?, crop?}` | `{ok, lines:[{text,x,y,w,h,words[]}], ms, cropped?}` |
+| `overlay-show` | `{x, y, radius?, color?, emphasis?}` | shows GuideCursor with tip at (x, y) |
+| `overlay-hide` | — | hides cursor |
+| `caption-show` | `{state}` | shows/replaces caption; `state.mode`: hint / thinking / paused / done / hidden |
+| `caption-hide` | — | hides caption |
+| `hotkey-set` | `{keys}` | parse `Ctrl+Alt+P` style combos |
+| `shutdown` | — | cleanup & exit |
+
+Events: `ready`, `caption-click {id}`, `hotkey {action:'pause'}`, `click {x, y, button}`.
+
+### Win32 layer (`win32.js`)
+
+koffi FFI to `user32.dll`, `gdi32.dll`, `kernel32.dll`; structs `POINT`, `SIZE`, `RECT`, `BLENDFUNCTION`, `BITMAPINFOHEADER`, `WNDCLASSEXW`, `LASTINPUTINFO`. `initDpi()` calls `SetProcessDpiAwarenessContext(-4)` **before any metric/capture/window call**; `uiScale()` = `GetDpiForSystem()/96` (1.5 on the test machine).
+
+### Capture (`capture.js`)
+
+- Top-down 32-bit DIB of the virtual desktop; `BitBlt(..., SRCCOPY | CAPTUREBLT)`.
+- `diff()`: `StretchBlt` with `HALFTONE` into a 40×24 DIB → luminance vector → mean absolute difference vs previous (0..1).
+- `capture()`: grab + copy out BGRA (15.6 MB at 2560×1600).
+- `downscaleBgraToRgba` (area average) + `encodeFrameJpeg` (jpeg-js, q72, 1280 wide).
+
+### Layered windows (`windows.js`)
+
+`LayeredWindow` registers a per-instance window class with a JS `WndProc` (koffi callback), creates a `WS_POPUP` window with `WS_EX_LAYERED | TOPMOST | TOOLWINDOW | NOACTIVATE` (+ `TRANSPARENT` for click-through), and presents a premultiplied BGRA canvas via `UpdateLayeredWindow(..., AC_SRC_ALPHA)`. Messages are pumped non-blockingly from a 50 ms `setInterval` (`PeekMessageW`), so the Node event loop is never blocked.
+
+### GuideCursor (`cursor.js`)
+
+Window ~304×304 px at 150% DPI. Precomputed once per radius: per-pixel distance array, the active annulus pixel list, and arrow masks (fill coverage by 2×2 supersampling, outline band from the polygon SDF, soft shadow from the shifted SDF). Each frame (33 ms timer):
+
+- hue = base + elapsed/5600·360; `hslToRgb` gives the frame colour;
+- ring: breathing radius, soft halo, two staggered expanding ripples (hue-shifted), inner tint + centre glow, main ring, white outer/inner keylines;
+- three orbiting sparkles (hue-shifted, twinkling);
+- arrow: tap bob along its own axis, soft shadow → coloured outline → near-white fill tinted 6% with the hue.
+
+Emphasis 1–3 multiplies animation speed (×1, ×1.45, ×1.9), ripple amplitude and halo strength. Measured render cost: 3.1 ms/frame.
+
+### CaptionWindow (`caption.js`)
+
+Fixed bottom dock: `x = workArea centre`, `y = workArea.bottom − 44·scale − height`. Layout is computed from measured text; the window is recreated only when its size changes. Frames are cached by `JSON(state, hover, dotPhase)`.
+
+Contents: progress dots + `n/N` (or a chip), title (wraps to available width), right-aligned buttons (primary = accent), optional "why" line, optional keycap row (`label [key] + [key] …`), green check badge for `tone: 'done'`, three animated dots for `thinking` (320 ms timer). Hover highlights buttons via `WM_MOUSEMOVE`; `WM_LBUTTONUP` hit-tests buttons and emits `caption-click`. `WS_EX_NOACTIVATE` keeps keyboard focus in the app being taught.
+
+### Text rendering (`render.js`)
+
+`TextRasterizer` draws white text on a black 32-bit DIB with GDI `DrawTextW` (`ANTIALIASED_QUALITY`, `Microsoft YaHei UI`) and uses the red channel as coverage; results are cached per `(text, size, weight, maxWidth)`. `Canvas` provides premultiplied rounded rects/circles/mask compositing with 1 px analytic anti-aliasing.
+
+### OCR worker (`ocr-worker.py`, `ocr-client.js`)
+
+- Requests: `info`, `ocr {path,width,height}`, `ping`, `quit`.
+- Frame arrives as a raw BGRA file; `SoftwareBitmap(BGRA8)` is built via `DataWriter.detach_buffer()` → `copy_from_buffer` (no image encoding), then `OcrEngine.recognize_async`.
+- Lines and words with bounding boxes are returned in frame pixels.
+- `OcrClient` resolves Python: explicit config → `SSG_PYTHON` → plugin venv (`~/.dsh-screen-guide/py/Scripts/python.exe`) → DSH runtime Python → `python`. The helper warms it up on `init`.
+
+## Security model
+
+- Overlay cursor is click-through; caption is non-activating; no input synthesis anywhere in the codebase.
+- Local routes validate `Origin` (dsh-app://, localhost, file://) and require `application/json` for writes; settings keys are whitelisted and value-checked.
+- Logs contain no screen content; screenshots never leave the machine except as downscaled JPEG to the user-configured model route for planning / fallback.
+- The helper only listens on stdio (no TCP port).
+
+## File map
+
+| Path | Role |
+|---|---|
+| `lib/index.js` | plugin entry |
+| `lib/engine.js` | GuideEngine |
+| `lib/text.js` | anchor matching |
+| `lib/prompts.js` | prompts, JSON repair, plan/fallback normalisation |
+| `lib/llm.js` | host vision model access |
+| `lib/helper-client.js` | helper RPC |
+| `lib/tools.js` / `lib/routes.js` | tools / HTTP routes |
+| `lib/config.js` / `lib/log.js` / `lib/paths.js` | settings, logging, paths |
+| `helper/index.js` | helper command server |
+| `helper/win32.js` | koffi bindings |
+| `helper/capture.js` | capture, fingerprint, JPEG |
+| `helper/cursor.js` | GuideCursor |
+| `helper/caption.js` | CaptionWindow |
+| `helper/render.js` | Canvas + text rasterizer |
+| `helper/windows.js` | layered windows + message pump |
+| `helper/ocr-client.js` / `helper/ocr-worker.py` | OCR |
+| `client/pill.js` | DSH UI status pill |
+| `scripts/*` | setup, smoke tests, demo, syntax check |
+| `test/*` | 35 unit tests |

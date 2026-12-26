@@ -1,0 +1,86 @@
+{
+  "name": "dsh-screen-guide",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness 引导式教学插件：读取当前屏幕，用圆圈高亮目标位置、用迷你悬浮小窗提示按键，引导用户自己完成电脑操作（软件安装、写代码、解题等），而不是代替用户操作。",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "lib",
+    "helper",
+    "client",
+    "assets",
+    "docs",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "screen-guide",
+    "tutorial",
+    "overlay",
+    "highlight",
+    "ocr",
+    "vision",
+    "windows"
+  ],
+  "license": "MIT",
+  "author": "wange-11",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wange-11/dsh-screen-guide.git"
+  },
+  "homepage": "https://github.com/wange-11/dsh-screen-guide#readme",
+  "bugs": {
+    "url": "https://github.com/wange-11/dsh-screen-guide/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "win32"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dshhub": {
+    "schemaVersion": 1,
+    "displayName": "屏幕引导 · 跟着圈自己动手",
+    "summary": "AI 实时读取屏幕，用圆圈高亮告诉你点哪里、用悬浮字幕提示按哪些键，一步一步引导你自己完成软件安装、写代码、做题等电脑操作。只指路，不代劳。",
+    "categories": [
+      "tools",
+      "vision",
+      "ui"
+    ],
+    "surfaces": [
+      "host",
+      "web"
+    ],
+    "permissions": {
+      "network": []
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "setup:ocr": "node scripts/setup-ocr.mjs",
+    "demo": "node scripts/dev-demo.mjs",
+    "overlay": "node scripts/dev-overlay.mjs",
+    "check": "node scripts/check-syntax.mjs"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4",
+    "koffi": "^3.5.1",
+    "pngjs": "^7.0.0"
+  }
+}

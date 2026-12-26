@@ -234,23 +234,13 @@ async function handle(req) {
       if (!target) return { ok: false, error: 'no frame captured yet' }
       const t0 = performance.now()
       const crop = clampCrop(req.crop, target.width, target.height)
-      if (crop) {
-        // OCR only the region of interest: less pixels -> faster, less clutter.
-        const raw = fs.readFileSync(target.path)
-        const out = Buffer.allocUnsafe(crop.w * crop.h * 4)
-        const rowBytes = crop.w * 4
-        for (let row = 0; row < crop.h; row++) {
-          const start = ((crop.y + row) * target.width + crop.x) * 4
-          raw.copy(out, row * rowBytes, start, start + rowBytes)
-        }
-        const cropPath = target.path + `.crop.bgra`
-        fs.writeFileSync(cropPath, out)
-        const r = await client.ocr(cropPath, crop.w, crop.h)
-        const { id: _drop, ...rest } = r
-        return { ...rest, cropped: true, crop, totalMs: performance.now() - t0 }
-      }
-      const r = await client.ocr(target.path, target.width, target.height)
+      // The worker reads the crop rows straight from the frame file: no full
+      // frame read, no Node-side copy, no temp file.
+      const r = crop
+        ? await client.ocr(target.path, target.width, target.height, crop)
+        : await client.ocr(target.path, target.width, target.height)
       const { id: _drop, ...rest } = r
+      if (crop) return { ...rest, cropped: true, crop, totalMs: performance.now() - t0 }
       return { ...rest, totalMs: performance.now() - t0 }
     }
 

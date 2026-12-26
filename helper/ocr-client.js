@@ -113,8 +113,14 @@ export class OcrClient {
     return this.infoCache
   }
 
-  async ocr(filePath, width, height) {
-    return this.call({ cmd: 'ocr', path: filePath, width, height }, this.timeoutMs)
+  /**
+   * @param {{x:number,y:number,w:number,h:number}|null} crop  optional region of
+   *   interest; the worker reads just those rows from the frame file.
+   */
+  async ocr(filePath, width, height, crop = null) {
+    const req = { cmd: 'ocr', path: filePath, width, height }
+    if (crop) req.crop = [crop.x, crop.y, crop.w, crop.h]
+    return this.call(req, this.timeoutMs)
   }
 
   dispose() {

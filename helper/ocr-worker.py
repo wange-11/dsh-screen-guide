@@ -70,11 +70,30 @@ class Worker:
     async def _recognize(self, bitmap):
         return await self.engine.recognize_async(bitmap)
 
-    def ocr(self, path, width, height):
+    def ocr(self, path, width, height, crop=None):
         t0 = time.perf_counter()
-        with open(path, "rb") as fh:
-            data = fh.read()
         need = width * height * 4
+        if crop:
+            # Read only the cropped region straight from the frame file: no
+            # full-frame read, no Node-side copy, no temp file.
+            cx, cy, cw, ch = int(crop[0]), int(crop[1]), int(crop[2]), int(crop[3])
+            if cw <= 0 or ch <= 0:
+                return {"ok": False, "error": f"bad crop: {crop}"}
+            out = bytearray(cw * ch * 4)
+            row_bytes = cw * 4
+            with open(path, "rb") as fh:
+                for row in range(ch):
+                    fh.seek(((cy + row) * width + cx) * 4)
+                    chunk = fh.read(row_bytes)
+                    if len(chunk) != row_bytes:
+                        return {"ok": False, "error": "frame too small for crop"}
+                    out[row * row_bytes:(row + 1) * row_bytes] = chunk
+            data = bytes(out)
+            width, height = cw, ch
+            need = cw * ch * 4
+        else:
+            with open(path, "rb") as fh:
+                data = fh.read()
         if len(data) < need:
             return {"ok": False, "error": f"frame too small: {len(data)} < {need}"}
         if width > self.max_dim or height > self.max_dim:
@@ -138,7 +157,7 @@ def main():
                 elif worker.engine is None:
                     resp = {"ok": False, "error": "no OCR language available"}
                 else:
-                    resp = worker.ocr(req["path"], int(req["width"]), int(req["height"]))
+                    resp = worker.ocr(req["path"], int(req["width"]), int(req["height"]), req.get("crop"))
             elif cmd == "quit":
                 resp = {"ok": True, "bye": True}
             else:

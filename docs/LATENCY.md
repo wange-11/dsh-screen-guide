@@ -31,13 +31,13 @@ Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), D
 | Screen capture (BitBlt virtual desktop 2560×1600) | 24–35 ms | `capture-frame` |
 | Fingerprint diff (full BitBlt + 40×24 StretchBlt) | 27–46 ms | only when input was recent |
 | Idle check (`GetLastInputInfo`) | 0.002 ms | idle > 2.5 s → diff skipped entirely |
-| Foreground-crop OCR (2163×1353) | **126–131 ms** | common case: target inside the active window |
+| Foreground-crop OCR (2163×1353) | **115–137 ms** | common case: target inside the active window; the worker reads just the crop rows from the frame file (no Node-side copy / temp file) |
 | Full-screen OCR (2560×1600) | **160–193 ms** (warm) · 326–392 ms (incl. retry / cold) | when the target is outside the foreground crop |
 | Anchor match (`findAnchor`, ~50 lines) | 1–3 ms | pure JS |
 | GuideCursor render | 3.1 ms / frame | 30 fps timer, precomputed distance field + SDF masks |
 | Caption compose | 33 ms first, ~10 ms new step, 0.004 ms cached | GDI text masks cached |
 | JPEG encode 1280×800 q72 | 90–100 ms | planner / fallback only |
-| **Interface transition, OCR path** | **p50 185–333 ms · p90 332–400 ms** | 3 transitions per run, `scripts/dev-demo.mjs` on the real desktop (anchors outside the foreground window → full OCR each time); 3 runs on 2026-12-27 |
+| **Interface transition, OCR path** | **p50 144–333 ms · p90 321–400 ms** | 3 transitions per run, `scripts/dev-demo.mjs` on the real desktop (anchors outside the foreground window → full OCR each time); 3 runs on 2026-12-27 |
 | Interface transition, crop-OCR path (target inside active window) | ≈ capture 30 + crop OCR 130 + match 2 + draw 25 ≈ **190 ms** (expected from component measurements) | not separately measured end-to-end in the dry run |
 | Vision fallback transition | model dependent (target 1.5–2.5 s) + ~0.2 s local | measured only with a stub model in tests |
 

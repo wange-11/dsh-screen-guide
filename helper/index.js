@@ -19,7 +19,7 @@ import { pumpMessages, initDpi } from './windows.js'
 import { OcrClient, defaultDataDir } from './ocr-client.js'
 import * as w from './win32.js'
 
-const VERSION = '0.2.3'
+const VERSION = '0.2.5'
 
 let capturer = null
 let cursor = null
@@ -150,7 +150,14 @@ function pollClick() {
   const down = (w.GetAsyncKeyState(VK_LBUTTON) & 0x8000) !== 0
   if (down && !leftDown) {
     const pt = { x: 0, y: 0 }
-    if (w.GetCursorPos(pt)) emit('click', { x: pt.x, y: pt.y, button: 'left' })
+    if (w.GetCursorPos(pt)) {
+      // A press on our own caption buttons is not a screen click. Polling is
+      // coarse, so compare the point against the caption's live hit rects
+      // before telling the engine that the user clicked the wrong target.
+      if (!(caption && typeof caption.screenPointHit === 'function' && caption.screenPointHit(pt.x, pt.y))) {
+        emit('click', { x: pt.x, y: pt.y, button: 'left' })
+      }
+    }
   }
   leftDown = down
 }

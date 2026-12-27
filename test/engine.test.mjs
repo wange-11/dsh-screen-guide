@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { GuideEngine } from '../lib/engine.js'
 import { normalizeConfig } from '../lib/config.js'
+import jpeg from 'jpeg-js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -54,6 +55,16 @@ class FakeLLM {
     if (opts.tag === 'plan') return { text: JSON.stringify(this.plan), ms: 40 }
     return { text: JSON.stringify(this.fallback), ms: 25 }
   }
+}
+
+let solidJpegCache = ''
+function solidJpegBase64() {
+  if (solidJpegCache) return solidJpegCache
+  const width = 1280, height = 800
+  const data = Buffer.alloc(width * height * 4)
+  for (let i = 0; i < data.length; i += 4) { data[i] = 32; data[i + 1] = 38; data[i + 2] = 44; data[i + 3] = 255 }
+  solidJpegCache = Buffer.from(jpeg.encode({ data, width, height }, 60).data).toString('base64')
+  return solidJpegCache
 }
 
 const PLAN2 = {
@@ -210,6 +221,51 @@ test('vision fallback locates a step when OCR has no matching text', async (t) =
   assert.equal(engine.status().latency.transitions[0].source, 'vision')
 })
 
+test('a boxed vision anchor is re-boxed on a 3x crop before it is shown', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = [mkLine('Welcome', 100, 100, 200, 30)]
+  const plan = { steps: [{ goal: '打开 Edge', hint: '点任务栏中的 Edge', why: '', action: 'click', anchor: { text: 'Microsoft Edge', near: '' }, fallback: '屏幕最底部任务栏的蓝绿色旋涡图标' }] }
+  const llm = new FakeLLM(plan)
+  llm.ask = async (opts) => {
+    llm.calls.push(opts)
+    if (opts.tag === 'plan') return { text: JSON.stringify(plan), ms: 40 }
+    if (opts.tag === 'fallback') return { text: JSON.stringify({ found: true, bbox: [300, 600, 340, 640], label: '任务栏图标', confidence: 0.8 }), ms: 25 }
+    if (opts.tag === 'refine') return { text: JSON.stringify({ found: true, bbox: [549, 470, 618, 530], label: 'Microsoft Edge', confidence: 0.93 }), ms: 25 }
+    throw new Error('unexpected model tag ' + opts.tag)
+  }
+  const valid = solidJpegBase64()
+  const originalCall = helper.call.bind(helper)
+  helper.call = async (cmd, args = {}) => {
+    const r = await originalCall(cmd, args)
+    return cmd === 'capture-frame' && args.jpeg ? { ...r, jpeg: valid, jpegWidth: 1280, jpegHeight: 800 } : r
+  }
+  const engine = makeEngine({ helper, llm })
+  t.after(() => engine.dispose())
+
+  const r = await engine.start({ task: '打开 Edge' })
+  assert.equal(r.ok, true)
+  assert.equal(r.grounded, true)
+  assert.deepEqual(llm.calls.map((c) => c.tag), ['plan', 'fallback', 'refine'])
+  const refine = llm.calls[2]
+  assert.ok(refine.prompt.includes('x=499, y=500')) // first-pass centre in the 360x240 crop
+  assert.ok(refine.prompt.includes('3 倍'))
+  const crop = jpeg.decode(Buffer.from(refine.jpegBase64, 'base64'), { useTArray: true })
+  assert.equal(crop.width, 1080)
+  assert.equal(crop.height, 720)
+
+  const st = engine.status()
+  assert.equal(st.current.anchor.x, 880)
+  assert.equal(st.current.anchor.y, 992)
+  assert.deepEqual(st.current.anchor.rect, { x: 856, y: 978, w: 48, h: 28 })
+  assert.equal(st.current.anchor.text, 'Microsoft Edge')
+  assert.equal(st.current.anchor.source, 'vision')
+  assert.equal(helper.lastOverlay().x, 880)
+  assert.equal(helper.lastOverlay().y, 992)
+  assert.equal(engine._anchorHit(st.current.anchor, 880, 992), true)
+  assert.equal(engine._anchorHit({ x: 819, y: 992, rect: null }, 880, 992), false)
+  assert.equal(st.latency.transitions[0].source, 'vision')
+})
+
 test('control next / pause / resume / stop drive the overlay and caption', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
@@ -256,6 +312,54 @@ test('caption buttons and hotkey events work through helper events', async (t) =
   assert.equal(engine.status().paused, false)
 })
 
+test('caption stop needs a confirming click and stay restores the step', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = SCREEN1
+  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2), config: { escalateMs: 80, escalate2Ms: 200 } })
+  t.after(() => engine.dispose())
+  await engine.start({ task: '安装 Python' })
+  const hintTitle = helper.lastCaption().title
+
+  helper.emit('caption-click', { id: 'stop' })
+  await sleep(60)
+  let st = engine.status()
+  assert.equal(st.state, 'guiding')
+  assert.equal(st.stepIndex, 0)
+  assert.equal(helper.lastCaption().title, '要停止本次引导吗？')
+  assert.deepEqual(helper.lastCaption().buttons.map((b) => b.id), ['stay', 'stop'])
+  assert.equal(helper.lastCaption().buttons[0].label, '继续引导')
+  assert.equal(helper.lastCaption().buttons[1].label, '确认停止')
+
+  // While the question is open: stray screen clicks are ignored and hints do not escalate.
+  const wrongBefore = st.wrongClicks
+  helper.emit('click', { x: 200, y: 200 })
+  await sleep(120)
+  st = engine.status()
+  assert.equal(st.state, 'guiding')
+  assert.equal(st.wrongClicks, wrongBefore)
+  assert.equal(st.hintLevel, 1)
+  assert.equal(helper.lastCaption().title, '要停止本次引导吗？')
+
+  helper.emit('caption-click', { id: 'stay' })
+  await sleep(60)
+  st = engine.status()
+  assert.equal(st.state, 'guiding')
+  assert.equal(helper.lastCaption().mode, 'hint')
+  assert.equal(helper.lastCaption().title, hintTitle)
+  for (let i = 0; i < 30 && engine.status().hintLevel === 1; i++) await sleep(20)
+  assert.equal(engine.status().hintLevel, 2) // the hint schedule resumes after stay
+
+  helper.emit('caption-click', { id: 'stop' })
+  await sleep(60)
+  assert.equal(engine.status().state, 'guiding')
+  assert.equal(helper.lastCaption().title, '要停止本次引导吗？')
+  helper.emit('caption-click', { id: 'stop' })
+  await sleep(60)
+  assert.equal(engine.status().state, 'finished')
+  assert.equal(engine.status().summary.kind, 'stopped')
+  assert.equal(helper.lastCaption().title, '引导已停止')
+})
+
 test('a click on the highlighted target triggers verification and advances', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
@@ -270,6 +374,43 @@ test('a click on the highlighted target triggers verification and advances', asy
   assert.equal(st.stepIndex, 1)
   assert.equal(st.current.goal, '开始安装')
   assert.equal(helper.lastOverlay().x, 1580)
+})
+
+test('a click that only focuses a type step does not verify-advance', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = [mkLine('地址栏', 600, 90, 220, 30), mkLine('新建标签页', 800, 300, 200, 40)]
+  const plan = {
+    app: 'Microsoft Edge',
+    steps: [
+      { goal: '输入 AutoCAD 官网地址', hint: '点一下地址栏输入网址', why: '先打开官网', action: 'type', keys: ['Enter'], typeText: 'https://www.autodesk.com.cn', anchor: { text: '地址栏', near: '' } },
+      { goal: '打开产品菜单', hint: '点顶部产品', why: '', action: 'click', anchor: { text: '产品', near: '' } },
+    ],
+  }
+  const llm = new FakeLLM(plan)
+  const engine = makeEngine({ helper, llm, config: { autoAdvance: true } })
+  t.after(() => engine.dispose())
+  await engine.start({ task: '进入 AutoCAD 官网' })
+
+  const anchor = engine.status().current.anchor
+  assert.ok(anchor)
+  assert.equal(engine.status().current.action, 'type')
+
+  // The user clicked the address bar to focus it. The OCR label is gone and
+  // the next step's label is not on screen: the old fallback wrongly advanced.
+  helper.state.lines = [mkLine('新建标签页', 800, 300, 200, 40)]
+  const frameCalls = () => helper.calls.filter(([cmd]) => cmd === 'capture-frame').length
+  const framesBefore = frameCalls()
+  helper.emit('click', { x: anchor.x, y: anchor.y })
+  await sleep(600)
+
+  const st = engine.status()
+  assert.equal(st.state, 'guiding')
+  assert.equal(st.stepIndex, 0)
+  assert.equal(st.current.action, 'type')
+  assert.equal(st.hintLevel, 1)
+  assert.equal(st.wrongClicks, 0)
+  assert.equal(llm.calls.length, 1)
+  assert.equal(frameCalls(), framesBefore)
 })
 
 test('a wrong click gets a gentle correction and keeps the step', async (t) => {

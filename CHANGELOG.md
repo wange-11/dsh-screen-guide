@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.2.5 — 2026-12-27
+
+### Fixed
+- **Clicking an input to focus a type step counted as completing it.**
+  `_verifyAfterClick` was armed for any click inside the anchor, regardless of
+  the step action. In the live AutoCAD retry, clicking the address bar caused
+  step 2 (type the Autodesk URL) to advance to step 3 about 380 ms after the
+  click, before the user could type. Click verification now runs only when
+  `step.action === 'click'` (checked both when arming and when the timer
+  fires); type / key / scroll / wait / read steps advance only from an actual
+  interface change or menu 下一步. 63 tests total.
+
+## 0.2.4 — 2026-12-27
+
+### Fixed
+- **Vision-fallback anchors could be tens of pixels off.** When OCR found no
+  anchor, the fallback model's 0–1000 point could land between two small
+  taskbar icons: the AutoCAD guide circled 57 px from the Edge icon. A
+  fallback answer that includes a `bbox` now keeps that box as the
+  anchor's clickable `rect`; the guide then crops 360×240 around it,
+  enlarges the crop 3× and asks one focused second vision question to
+  re-box the actual control. Only a valid re-box replaces the first
+  estimate; a failed refinement keeps it. `_anchorHit` checks the rect (±10 px)
+  as well as the usual ring reach, so clicking the real control is accepted.
+  Normal OCR transitions stay local and make no model call.
+- **A stray mouse-up could count as a caption-button click.** A button now
+  fires only when the left button goes down and up on the same hit rect; a
+  stale `LBUTTONUP`, or dragging between buttons, is ignored. Changing or
+  hiding the caption clears the pressed state.
+- **A single 停止 click ended a running guide.** The caption's 停止 now opens
+  “要停止本次引导吗？” with 确认停止 and 继续引导. Only a second 确认停止 ends
+  the guide; 继续引导 restores the step and its hint timer. Escalation timers
+  stop while the question is shown, and clicks elsewhere are ignored. The
+  pause card's 停止 and the programmatic `screen_guide_control(stop)` remain
+  immediate. 63 tests total.
+
 ## 0.2.3 — 2026-12-27
 
 ### Fixed
@@ -11,7 +47,7 @@
   stayed on step 1 and escalated to hint level 3 because every tick was filtered
   out before OCR. The default and sample config now use `0.006`; a regression
   test covers the noise floor and a `0.012` change that reaches the next
-  readable anchor via OCR. 55 tests total.
+  readable anchor via OCR. 63 tests total.
 
 ## 0.2.2 — 2026-12-27
 

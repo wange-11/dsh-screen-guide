@@ -48,6 +48,7 @@ export class CaptionWindow {
     this.scale = uiScale()
     this.state = null
     this.hover = null
+    this.pressed = null
     this.hitRects = []
     this.frames = new Map()
     this.shadows = new Map()
@@ -94,11 +95,17 @@ export class CaptionWindow {
       }
       return 0
     }
-    if (msg === WM.LBUTTONDOWN) return 0
+    if (msg === WM.LBUTTONDOWN) {
+      const { x, y } = mouseXY(lParam)
+      this.pressed = this._hit(x, y)
+      return 0
+    }
     if (msg === WM.LBUTTONUP) {
       const { x, y } = mouseXY(lParam)
       const id = this._hit(x, y)
-      if (id) {
+      const pressed = this.pressed
+      this.pressed = null
+      if (id && id === pressed) {
         try { this.onButton(id) } catch { /* host handles */ }
       }
       return 0
@@ -113,6 +120,12 @@ export class CaptionWindow {
     return null
   }
 
+  /** Whether a screen-space point is currently over one of our caption buttons. */
+  screenPointHit(sx, sy) {
+    if (!this.visible) return false
+    return this._hit(sx - this.winX, sy - this.winY) !== null
+  }
+
   /** Replace the caption content. `state.mode === 'hidden'` hides the window. */
   set(state) {
     if (!state || state.mode === 'hidden') {
@@ -120,6 +133,7 @@ export class CaptionWindow {
       return
     }
     this.state = { accent: '#ff5a1f', buttons: [], ...state }
+    this.pressed = null
     if (this.hover && !this.state.buttons.some((b) => b.id === this.hover)) this.hover = null
     this.dotPhase = 0
     if (this.state.mode === 'thinking') {
@@ -142,6 +156,7 @@ export class CaptionWindow {
     if (this.win) this.win.hide()
     this.visible = false
     this.hover = null
+    this.pressed = null
   }
 
   destroy() {

@@ -86,14 +86,14 @@ helper.capture-diff { idleSkipMs }   (a probe without idleSkipMs runs every idle
 1. Crop to the foreground window (if it covers < 88% of the frame and is at least 160×80) → OCR crop. Coordinates are offset back to screen space.
 2. If `evaluate(lines)` found nothing → OCR the full frame.
 
-`_resolveStep` combines OCR (crop → full) with the vision fallback (`FALLBACK_SYSTEM`, 0..1000 coordinates scaled to the physical frame size plus the frame origin; a valid `bbox` centre is preferred over x/y). A candidate that covers less than 85% of its OCR line is weighted by `0.2 + 0.8 × coverage`, so a word inside a chat sentence cannot become an anchor; the planner prompt requires an actionable label and a Win-search path when no shortcut is visibly confirmed. Latency of each transition is recorded in `s.transitions` (`source`, `ocrMs`, `matchMs`, `visionMs`, `totalMs`); `status()` exposes p50/p90.
+`_resolveStep` combines OCR (crop → full) with the vision fallback (`FALLBACK_SYSTEM`; 0..1000 coordinates scaled to the physical frame size plus the frame origin; a valid `bbox` centre is preferred over x/y and the box is kept as pixel `rect`). If the fallback answer is boxed, `_refineVisionAnchor` takes a 360×240 crop around its centre from the 1280-wide JPEG, enlarges it 3× and asks one focused `refine` vision call (`buildVisionRefinePrompt`) to re-box the actual control, then maps that box back and replaces the first point. Refinement runs only for boxed fallback anchors, never for OCR; if it errors or says not found, the first anchor is kept. Events: `vision-anchor`, `vision-refined`, `fallback-error`, `refine-error`. A candidate that covers less than 85% of its OCR line is weighted by `0.2 + 0.8 × coverage`, so a word inside a chat sentence cannot become an anchor; the planner prompt requires an actionable label and a Win-search path when no shortcut is visibly confirmed. Latency of each transition is recorded in `s.transitions` (`source`, `ocrMs`, `matchMs`, `visionMs`, `totalMs`; a boxed fallback's `visionMs` includes both calls); `status()` exposes p50/p90.
 
 Click handling:
 
 - Helper polls `GetAsyncKeyState(VK_LBUTTON)` every 25 ms and emits `{event:'click', x, y}`.
-- `_onGlobalClick`: inside the anchor rect (+10 px) or within `max(46, ringRadius*1.25)` px → schedule `_verifyAfterClick` after 380 ms (capture + OCR; advance if next anchor appears / current disappeared).
+- `_onGlobalClick`: for `action: 'click'` steps only, inside the anchor rect (+10 px) or within `max(46, ringRadius*1.25)` px → schedule `_verifyAfterClick` after 380 ms (capture + OCR; advance if next anchor appears / current disappeared). For type / key / scroll / wait / read steps an anchor-hit click is just a focus click: it never arms verification and never counts as completion; those steps advance only from a real screen change or 下一步.
 - Outside → gentle correction caption ("这里不是目标位置…") + re-emphasize cursor (throttled 4.5 s).
-- Caption buttons arrive as `caption-click` events (`next` / `retry` / `stop` / `resume`); global clicks within 300 ms after a caption click are ignored.
+- Caption buttons arrive as `caption-click` events (`next` / `retry` / `stop` / `resume`); global clicks within 300 ms after a caption click are ignored. In a running guide, `stop`/`close` opens a confirmation card with 确认停止 / 继续引导; only a second stop calls `control('stop')`, while `stay` restores the step and reschedules escalation. `_stopConfirm` also makes `_onGlobalClick` ignore clicks while the card is shown. Caption buttons fire only when left-button down and up hit the same button, so a stray mouse-up or drag cannot trigger one. The paused-card stop and programmatic `stop` end directly.
 
 Escalation:
 
@@ -176,7 +176,7 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 
 - Overlay cursor is click-through; caption is non-activating; no input synthesis anywhere in the codebase.
 - Local routes validate `Origin` (dsh-app://, localhost, file://) and require `application/json` for writes; settings keys are whitelisted and value-checked.
-- Logs contain no screen content; screenshots never leave the machine except as downscaled JPEG to the user-configured model route for planning / fallback.
+- Logs contain no screen content; screenshots never leave the machine except as downscaled JPEG to the user-configured model route for planning / fallback (plus one zoomed crop for a boxed refine).
 - The helper only listens on stdio (no TCP port).
 
 ## File map
@@ -187,6 +187,7 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `lib/engine.js` | GuideEngine |
 | `lib/text.js` | anchor matching |
 | `lib/prompts.js` | prompts, JSON repair, plan/fallback normalisation |
+| `lib/vision-refine.js` | 3× crop-and-zoom for the vision anchor re-check |
 | `lib/apps.js` | local shortcut names that overlap the task (look-alike app disambiguation) |
 | `lib/llm.js` | host vision model access |
 | `lib/helper-client.js` | helper RPC |
@@ -202,4 +203,4 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `helper/ocr-client.js` / `helper/ocr-worker.py` | OCR |
 | `client/pill.js` | DSH UI status pill |
 | `scripts/*` | setup, smoke tests, demo, syntax check |
-| `test/*` | 55 unit tests |
+| `test/*` | 63 unit tests |

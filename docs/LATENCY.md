@@ -4,7 +4,7 @@ Goal (agreed): **the guide appears within 1 second after the interface changes**
 
 - First plan: 1–2 s with the caption showing "正在思考步骤…" immediately.
 - Interface transitions: **p50 ≤ 0.8 s, p90 ≤ 1.5 s**.
-- Vision fallback only when the anchor cannot be matched locally: 1.5–2.5 s, with an instant "看到新界面，正在识别…" caption.
+- Vision fallback only when the anchor cannot be matched locally: 1.5–2.5 s, with an instant "看到新界面，正在识别…" caption. If the first fallback answer is boxed, one 3× zoomed re-check runs before the cursor is shown — an extra model call on that path only.
 
 ## Why not "ask the vision model on every frame"
 
@@ -36,10 +36,10 @@ Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), D
 | Anchor match (`findAnchor`, ~50 lines) | 1–3 ms | pure JS |
 | Aurora GuideCursor render (304×304) | **p50 2.6 ms / frame** (avg 2.7, p90 3.2; 120 frames) | 30 fps timer, precomputed distance field, conic-angle table + SDF masks |
 | Caption compose | **~45 ms cold** (first shadow build), **10–16 ms** new step, **~0.1 ms** cached | shadow cached per geometry (≤4), frames (≤24), GDI text masks cached |
-| JPEG encode 1280×800 q72 | 90–100 ms | planner / fallback only |
+| JPEG encode 1280×800 q72 | 90–100 ms | planner / fallback; a boxed fallback adds a 360×240 crop at 3× for the refine pass |
 | **Interface transition, OCR path** | **p50 222 ms · p90 252 ms** (3 transitions: 222 / 252 / 213 ms; latest `scripts/dev-demo.mjs` run, 0.2.0) | anchors outside the foreground window → full OCR each time; prior 0.1.0 runs ranged p50 144–333 ms |
 | Interface transition, crop-OCR path (target inside active window) | ≈ capture 30 + crop OCR 130 + match 2 + draw ~18 (caption 15.8 + cursor 2.6) ≈ **180 ms** (expected from component measurements) | not separately measured end-to-end in the dry run |
-| Vision fallback transition | model dependent (target 1.5–2.5 s) + ~0.2 s local | measured only with a stub model in tests |
+| Vision fallback transition | model dependent (target 1.5–2.5 s) + ~0.2 s local; a boxed answer adds a second 3× zoomed refine call | measured only with a stub model in tests |
 
 > Honest caveat: the dry run uses a stub planner (0 ms), so **planner latency is not included** in the numbers above. Planner latency equals one vision call with `reasoningEffort: low` on the user's configured model; the caption shows "正在思考步骤…" immediately so the UI reacts within ~150 ms of `start()` regardless.
 

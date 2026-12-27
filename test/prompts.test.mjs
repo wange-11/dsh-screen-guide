@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseJsonLoose, normalizePlan, normalizeFallback, buildPlannerPrompt, buildFallbackPrompt, PLANNER_SYSTEM, FALLBACK_SYSTEM } from '../lib/prompts.js'
+import { parseJsonLoose, normalizePlan, normalizeFallback, buildPlannerPrompt, buildFallbackPrompt, buildVisionRefinePrompt, PLANNER_SYSTEM, FALLBACK_SYSTEM } from '../lib/prompts.js'
 
 test('parseJsonLoose handles fences, prose and trailing commas', () => {
   assert.deepEqual(parseJsonLoose('{"a":1}'), { a: 1 })
@@ -71,13 +71,34 @@ test('normalizeFallback prefers the centre of a bounding box', () => {
   assert.equal(boxed.x, 500)
   assert.equal(boxed.y, 300)
   assert.equal(boxed.boxed, true)
+  assert.deepEqual(boxed.rect, { x: 400, y: 200, w: 200, h: 200 })
   const objectBox = normalizeFallback({ found: true, box: { left: 400, top: 200, right: 600, bottom: 400 } }, opts)
   assert.equal(objectBox.x, 500)
+  assert.deepEqual(objectBox.rect, { x: 400, y: 200, w: 200, h: 200 })
+  const offsetBox = normalizeFallback({ found: true, bbox: [400, 200, 600, 400] }, { frameWidth: 1000, frameHeight: 1000, offsetX: 100, offsetY: 50 })
+  assert.deepEqual(offsetBox.rect, { x: 500, y: 250, w: 200, h: 200 })
+  const clampedBox = normalizeFallback({ found: true, bbox: [-100, -100, 500, 500] }, opts)
+  assert.deepEqual(clampedBox.rect, { x: 0, y: 0, w: 500, h: 500 })
   const malformed = normalizeFallback({ found: true, bbox: [500, 200, 400, 400], x: 250, y: 750 }, opts)
   assert.equal(malformed.x, 250)
+  assert.equal(malformed.rect, null)
   const pointOnly = normalizeFallback({ found: true, x: 250, y: 750 }, opts)
   assert.equal(pointOnly.y, 750)
   assert.equal(pointOnly.boxed, false)
+  assert.equal(pointOnly.rect, null)
+})
+
+test('the vision refine prompt explains the zoomed crop and the previous centre', () => {
+  const p = buildVisionRefinePrompt({ step: { goal: '打开 Edge', hint: '点任务栏图标', action: 'click', anchor: { text: 'Microsoft Edge' }, fallback: '最底部蓝绿色旋涡' }, level: 1, zoom: 3, previous: { x: 499, y: 500 } })
+  assert.ok(p.includes('局部画面'))
+  assert.ok(p.includes('3 倍'))
+  assert.ok(p.includes('x=499, y=500'))
+  assert.ok(p.includes('必须给出紧贴目标控件本体的 bbox'))
+  assert.ok(p.includes('Microsoft Edge'))
+  assert.ok(p.includes('最底部蓝绿色旋涡'))
+  const first = buildVisionRefinePrompt({ step: { goal: 'g', hint: 'h' }, zoom: 4, previous: null })
+  assert.ok(first.includes('4 倍'))
+  assert.ok(!first.includes('上一轮中心换算'))
 })
 
 test('prompts embed the task, foreground window and step fields', () => {

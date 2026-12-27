@@ -27,10 +27,11 @@ Ask "how do I install Python and add it to PATH?", "how do I fix this setting?",
 | **Aurora cursor** | Arrow pointer inside a conic rainbow ring (hue sweeps around the band + a rotating white glint), breathing halo, expanding ripples, orbiting four-point sparkles; three emphasis levels (the longer you stall, the faster and bolder it moves) |
 | **Floating keycap caption** | Soft-shadow card with a step-progress pill, step hint, a one-line "why", keycap-style keys (`Ctrl` + `Shift` + `Esc`), raised 下一步 / 重来 / 停止 buttons; never steals focus |
 | **Three-level teaching hints** | L1: point + one sentence · after 6 s → L2: what you should see when done · after 14 s → L3: full walkthrough of the step |
-| **Click verification** | Lightweight left-button polling (no hooks). Click the target and the screen is re-checked ~0.4 s later, so small-diff steps (checkboxes, typing) advance too |
+| **Click verification** | Lightweight left-button polling (no hooks). Only for `click` steps: click the target and the screen is re-checked ~0.4 s later, so small-diff results (checkboxes) advance too. Clicking an input to focus a type step is not treated as completion |
 | **Wrong-click coaching** | Clicking elsewhere shows "that's not the target — look at the circle" and re-emphasizes the pointer. It never clicks for you |
+| **Confirmed stop** | In a running guide, 停止 first asks 要停止本次引导吗？ with 确认停止 / 继续引导, so one click cannot end the session; 继续引导 restores the step. The API stop and paused-card stop stay immediate |
 | **Sensitive-window auto pause** | Foreground title/process matching password, payment, banking, remote-desktop patterns pauses and hides the guide; resumes when you leave. `Ctrl+Alt+P` pauses anytime |
-| **Local first** | Screenshots stay on your machine; only "plan the steps" and "vision fallback when OCR misses" upload a downscaled JPEG to the vision model configured in DSH |
+| **Local first** | Screenshots stay on your machine; only "plan the steps" and the OCR-miss vision fallback upload a downscaled JPEG to the vision model configured in DSH. A boxed fallback adds one zoomed re-check of that crop |
 | **No API keys** | Uses the DSH host's model route and `attachments` service; the plugin never reads or stores credentials |
 
 ## Measured performance (2560×1600 @150% DPI, Windows 11, zh-Hans OCR)
@@ -47,7 +48,7 @@ Ask "how do I install Python and add it to PATH?", "how do I fix this setting?",
 | JPEG for planner/fallback (1280 wide q72) | 90–100 ms |
 | Step planning (one vision call) | depends on model/network; **not** part of the transition metric above |
 
-> Latency targets: first plan 1–2 s (caption immediately shows "正在思考步骤…"); interface transitions p50 ≤ 0.8 s, p90 ≤ 1.5 s; vision fallback only when the anchor is missing (1.5–2.5 s, with an instant "看到新界面，正在识别…" caption).
+> Latency targets: first plan 1–2 s (caption immediately shows "正在思考步骤…"); interface transitions p50 ≤ 0.8 s, p90 ≤ 1.5 s; vision fallback only when the anchor is missing (1.5–2.5 s, with an instant "看到新界面，正在识别…" caption; a boxed fallback adds one 3× zoomed re-check).
 
 ## Install
 
@@ -140,8 +141,8 @@ DSH host process (Cordis plugin, lib/)
      watch : every 140 ms ask helper "did the screen change?"
      change: settle → capture → OCR (foreground crop → full frame) → anchor match
              hit  → move cursor + update caption (no model call, ~0.3 s)
-             miss → vision fallback (0..1000 coords) → else suggest "重来"
-  text.js anchor matching · prompts.js prompts + JSON repair · llm.js host vision access
+             miss → vision fallback (0..1000 coords) → boxed: 3× zoomed re-box → else suggest "重来"
+  text.js anchor matching · prompts.js prompts + JSON repair · vision-refine.js 3× crop re-check · llm.js host vision access
         │ JSON-lines over stdio                          │ HTTP /dsh-screen-guide/*
   helper/ (Node + koffi, no compiler needed)              client/pill.js status pill
      capture.js  virtual-desktop BitBlt + 40×24 fingerprint + idle fast path
@@ -155,7 +156,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 
 ### Why transitions stay under one second
 
-1. **The vision model runs at most twice per task** — once to plan, once as fallback. Never on a transition.
+1. **The vision model stays out of normal transitions** — it plans once at the start, and is called during a transition only when OCR cannot find the anchor. A boxed fallback answer gets one extra 3× zoomed pass to put both the ring and the hit box on the actual control; OCR-matched transitions call no model.
 2. **Local anchor matching** — the planner writes each step's target as text visible on screen; after a change, OCR text is normalised and matched by containment + bigram Dice (tolerates spaced CJK, punctuation, single-char misreads) in 1–3 ms.
 3. **Two-stage OCR** — foreground window crop first (~130 ms), full screen only if needed (~330 ms).
 4. **Idle skip with a heartbeat** — `GetLastInputInfo`; no input for 2.5 s → skip most screen reads, but still run one real diff every `idleProbeMs` (1.5 s), so an app that opens on its own is noticed.
@@ -166,14 +167,14 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 ## Privacy & safety
 
 - Cursor window is click-through (`WS_EX_TRANSPARENT`); caption is non-activating (`WS_EX_NOACTIVATE`); the plugin **never** synthesises clicks or keystrokes.
-- Capture and OCR stay local; only planner/fallback uploads a 1280-wide JPEG. Transitions upload nothing.
+- Capture and OCR stay local; only the planner and the OCR-miss vision fallback upload downscaled JPEGs (a 1280-wide frame, plus one zoomed crop when a boxed fallback is re-checked). OCR-matched transitions upload nothing.
 - `~/.dsh-screen-guide/guide.log` records events, timings and error codes only — never screen content — capped at 400 lines.
-- Sensitive windows auto-pause; `Ctrl+Alt+P` pauses globally; `screen_guide_control(stop)` ends anytime.
+- Sensitive windows auto-pause; `Ctrl+Alt+P` pauses globally; in a running guide 停止 asks for confirmation; `screen_guide_control(stop)` ends immediately.
 
 ## Development
 
 ```bash
-npm test                        # 55 unit tests (node --test)
+npm test                        # 63 unit tests (node --test)
 npm run check                   # syntax + manifest file check
 node scripts/smoke-helper.mjs   # helper end-to-end: capture / OCR / cursor / caption
 node scripts/dev-demo.mjs       # real-screen dry run (live OCR anchors, no API key needed)
@@ -185,7 +186,7 @@ npm run setup:ocr               # install local OCR dependencies
 
 - **v0.2 is Windows 10/11 only**; macOS needs its own helper (protocol and host side are decoupled).
 - Multi-monitor: capture covers the virtual desktop and cursor coordinates are virtual-screen; the caption docks on the primary monitor's work area.
-- Vision-fallback coordinates (0..1000) are approximate by nature — a safety net, not the main path.
+- Vision-fallback coordinates (0..1000) remain approximate — a boxed answer is re-checked on a 3× crop, but the fallback is a safety net, not the main path.
 - Plan quality depends on the configured vision model; use one with image input (e.g. `deepseek-v4.1-flash`).
 - Roadmap: optional input hooks for exact completion detection, replay/learning reports, voice narration, multi-monitor caption, marketplace listing.
 

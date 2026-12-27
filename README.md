@@ -24,7 +24,7 @@ Ask "how do I install Python and add it to PATH?", "how do I fix this setting?",
 | | |
 |---|---|
 | **Sub-second transitions** | Interface changes run through a local pipeline (capture diff → OCR → anchor match → draw) with **measured p50 222 ms / p90 252 ms** — no vision model in the loop |
-| **Aurora cursor** | Arrow pointer inside a conic rainbow ring (hue sweeps around the band + a rotating white glint), breathing halo, expanding ripples, orbiting four-point sparkles; three emphasis levels (the longer you stall, the faster and bolder it moves) |
+| **Aurora cursor** | Arrow pointer inside a conic rainbow ring (hue sweeps around the band + a rotating white glint), breathing halo, expanding ripples, orbiting four-point sparkles; three emphasis levels (the longer you stall, the faster and bolder it moves); the ring fits the anchor's bounding box (point-only anchors keep the baseline radius; arrow size is fixed) |
 | **Floating keycap caption** | Soft-shadow card with a step-progress pill, step hint, a one-line "why", keycap-style keys (`Ctrl` + `Shift` + `Esc`), raised 下一步 / 重来 / 停止 buttons; never steals focus |
 | **Three-level teaching hints** | L1: point + one sentence · after 6 s → L2: what you should see when done · after 14 s → L3: full walkthrough of the step |
 | **Click verification** | Lightweight left-button polling (no hooks). Only for `click` steps: click the target and the screen is re-checked ~0.4 s later, so small-diff results (checkboxes) advance too. Clicking an input to focus a type step is not treated as completion |
@@ -43,7 +43,7 @@ Ask "how do I install Python and add it to PATH?", "how do I fix this setting?",
 | Full-screen OCR (2560×1600) | 326–392 ms |
 | Screen capture (GDI BitBlt, virtual desktop) | 24–35 ms |
 | Change fingerprint (40×24 luminance diff) | 27–46 ms; **skipped after 2.5 s without input (≈0 ms)** |
-| Aurora cursor render (304×304, 150% DPI) | p50 2.6 ms / frame (avg 2.7, p90 3.2; 30 fps) |
+| Aurora cursor render (304×304 at base 44; up to 558×558; 150% DPI) | base 44: p50 2.6 ms / frame (avg 2.7, p90 3.2); local radius sweep: 60 → 4.5 ms, 80 → 7.0 ms, 96 → 9.3 ms |
 | Caption redraw | ~45 ms cold (first shadow), ~10–16 ms per new step, ~0.1 ms cached |
 | JPEG for planner/fallback (1280 wide q72) | 90–100 ms |
 | Step planning (one vision call) | depends on model/network; **not** part of the transition metric above |
@@ -123,7 +123,7 @@ Edit the `config:` block of `dsh-screen-guide` in `cordis.patch.yml` (all keys o
 | `autoAdvance` | `true` | Advance on interface change |
 | `fallbackToVision` | `true` | Use the vision model when anchor matching misses |
 | `accent` | `#ff5a1f` | Starting hue of cursor & caption accent |
-| `ringRadius` | `44` | Cursor halo radius (logical px) |
+| `ringRadius` | `44` | Baseline cursor halo radius in logical px (clamped 24–96). Bbox anchors are fitted to the target; point-only anchors use this value |
 | `ocr.enabled` / `ocr.pythonPath` | `true` / `""` | Local OCR switch / explicit Python |
 | `sensitivePatterns` | password, payment, bank… | Window keywords that pause the guide |
 
@@ -142,7 +142,7 @@ DSH host process (Cordis plugin, lib/)
      change: settle → capture → OCR (foreground crop → full frame) → anchor match
              hit  → move cursor + update caption (no model call, ~0.3 s)
              miss → vision fallback (0..1000 coords) → boxed: 3× zoomed re-box → else suggest "重来"
-  text.js anchor matching · prompts.js prompts + JSON repair · vision-refine.js 3× crop re-check · llm.js host vision access
+  text.js anchor matching · prompts.js prompts + JSON repair · vision-refine.js 3× crop re-check · cursor-size.js bbox → ring radius · llm.js host vision access
         │ JSON-lines over stdio                          │ HTTP /dsh-screen-guide/*
   helper/ (Node + koffi, no compiler needed)              client/pill.js status pill
      capture.js  virtual-desktop BitBlt + 40×24 fingerprint + idle fast path
@@ -161,7 +161,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 3. **Two-stage OCR** — foreground window crop first (~130 ms), full screen only if needed (~330 ms).
 4. **Idle skip with a heartbeat** — `GetLastInputInfo`; no input for 2.5 s → skip most screen reads, but still run one real diff every `idleProbeMs` (1.5 s), so an app that opens on its own is noticed.
 5. **Own overlay never trips the detector** — after drawing, the current screen becomes the diff baseline and changes are briefly suppressed.
-6. **Precomputation** — cursor distance field, conic-angle table and arrow SDF masks are computed once (2.6 ms/frame p50); caption frames are cached per content and the soft shadow is cached per geometry.
+ 6. **Precomputation** — cursor distance field, conic-angle table and arrow SDF masks are computed once per fitted radius (2.6 ms/frame p50 at the base radius); caption frames are cached per content and the soft shadow is cached per geometry.
 7. **Warm-up** — the helper spawns the OCR worker on init, so the first OCR is not delayed by a cold start.
 
 ## Privacy & safety
@@ -174,7 +174,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 ## Development
 
 ```bash
-npm test                        # 63 unit tests (node --test)
+npm test                        # 66 unit tests (node --test)
 npm run check                   # syntax + manifest file check
 node scripts/smoke-helper.mjs   # helper end-to-end: capture / OCR / cursor / caption
 node scripts/dev-demo.mjs       # real-screen dry run (live OCR anchors, no API key needed)

@@ -146,14 +146,16 @@ koffi FFI to `user32.dll`, `gdi32.dll`, `kernel32.dll`; structs `POINT`, `SIZE`,
 
 ### GuideCursor (`cursor.js`)
 
-Window 304×304 px at 150% DPI. Precomputed once per radius: per-pixel distance array, the active annulus pixel list, the polar-angle array for the conic band, and arrow masks (fill coverage by 2×2 supersampling, outline band from the polygon SDF, soft shadow from the shifted SDF). Each frame (33 ms timer):
+The anchor's bounding box drives the ring size: `cursorRadiusFor` takes the logical half-diagonal (box divided by the helper DPI scale) plus a gap of 8–16 logical px (10% of the longer side, clamped), multiplies by `ringRadius` / 44, and clamps to 24–96 logical px. OCR words and refined vision boxes have a `rect`; point-only anchors (or invalid geometry) keep `ringRadius`. `init` returns the helper `scale` once, and `status().current.cursorRadius` reports the logical radius on screen. The arrow glyph stays at a fixed size.
+
+Window size follows the fitted radius: 304×304 px at logical radius 44 on 150% DPI, up to 558×558 at the 96 cap (208×208 at the 24 floor). Precomputed once per radius: per-pixel distance array, the active annulus pixel list, the polar-angle array for the conic band, and arrow masks (fill coverage by 2×2 supersampling, outline band from the polygon SDF, soft shadow from the shifted SDF). Each frame (33 ms timer):
 
 - hue = base + elapsed/5600·360; `hslToRgb` gives the frame colour;
 - ring: breathing radius, soft halo, two staggered expanding ripples (hue-shifted), inner tint + centre glow, then an **aurora** main ring — a conic hue band (720-entry HSL LUT, 95° hue spread around the circle) with a rotating white glint and white outer/inner keylines;
 - three orbiting sparkles (hue-shifted, twinkling) with four-point flares;
 - arrow: tap bob along its own axis, soft shadow → coloured outline → near-white fill tinted 6% with the hue.
 
-Emphasis 1–3 multiplies animation speed (×1, ×1.45, ×1.9), ripple amplitude and halo strength. Measured render cost: p50 2.6 ms/frame (avg 2.7, p90 3.2; 120 frames).
+Emphasis 1–3 multiplies animation speed (×1, ×1.45, ×1.9), ripple amplitude and halo strength. Measured render cost at the default logical radius 44: p50 2.6 ms/frame (avg 2.7, p90 3.2; 120 frames). A local radius sweep gave ~4.5 ms/frame at 60, ~7.0 ms at 80 and ~9.3 ms at the 96 cap; the precomputed field and window grow with radius.
 
 ### CaptionWindow (`caption.js`)
 
@@ -188,6 +190,7 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `lib/text.js` | anchor matching |
 | `lib/prompts.js` | prompts, JSON repair, plan/fallback normalisation |
 | `lib/vision-refine.js` | 3× crop-and-zoom for the vision anchor re-check |
+| `lib/cursor-size.js` | bbox → target-fitted cursor radius (24–96 logical px) |
 | `lib/apps.js` | local shortcut names that overlap the task (look-alike app disambiguation) |
 | `lib/llm.js` | host vision model access |
 | `lib/helper-client.js` | helper RPC |
@@ -203,4 +206,4 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `helper/ocr-client.js` / `helper/ocr-worker.py` | OCR |
 | `client/pill.js` | DSH UI status pill |
 | `scripts/*` | setup, smoke tests, demo, syntax check |
-| `test/*` | 63 unit tests |
+| `test/*` | 66 unit tests |

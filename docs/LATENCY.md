@@ -34,7 +34,7 @@ Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), D
 | Foreground-crop OCR (2163×1353) | **115–137 ms** | common case: target inside the active window; the worker reads just the crop rows from the frame file (no Node-side copy / temp file) |
 | Full-screen OCR (2560×1600) | **160–193 ms** (warm) · 326–392 ms (incl. retry / cold) | when the target is outside the foreground crop |
 | Anchor match (`findAnchor`, ~50 lines) | 1–3 ms | pure JS |
-| Aurora GuideCursor render (304×304) | **p50 2.6 ms / frame** (avg 2.7, p90 3.2; 120 frames) | 30 fps timer, precomputed distance field, conic-angle table + SDF masks |
+| Aurora GuideCursor render (304×304 at base 44; up to 558×558) | **p50 2.6 ms / frame at base 44** (avg 2.7, p90 3.2; 120 frames); local radius sweep: 60 → 4.5 ms, 80 → 7.0 ms, 96 → 9.3 ms | 30 fps timer, precomputed distance field, conic-angle table + SDF masks; arrays are recomputed per fitted radius (capped 96) |
 | Caption compose | **~45 ms cold** (first shadow build), **10–16 ms** new step, **~0.1 ms** cached | shadow cached per geometry (≤4), frames (≤24), GDI text masks cached |
 | JPEG encode 1280×800 q72 | 90–100 ms | planner / fallback; a boxed fallback adds a 360×240 crop at 3× for the refine pass |
 | **Interface transition, OCR path** | **p50 222 ms · p90 252 ms** (3 transitions: 222 / 252 / 213 ms; latest `scripts/dev-demo.mjs` run, 0.2.0) | anchors outside the foreground window → full OCR each time; prior 0.1.0 runs ranged p50 144–333 ms |

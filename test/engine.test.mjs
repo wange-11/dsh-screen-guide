@@ -26,7 +26,7 @@ class FakeHelper extends EventEmitter {
     this.calls.push([cmd, args])
     const st = this.state
     switch (cmd) {
-      case 'init': return { ok: true, version: '0.1.0' }
+      case 'init': return { ok: true, version: '0.1.0', ...(st.scale ? { scale: st.scale } : {}) }
       case 'capture-frame': return { ok: true, path: `frame-${++st.frameSeq}.bgra`, width: 2560, height: 1600, x: 0, y: 0, ...(args.jpeg ? { jpeg: 'ZmFrZS1qcGVn', jpegWidth: 1280, jpegHeight: 800 } : {}) }
       case 'capture-diff': {
         if (args.idleSkipMs && !args.reset && st.idle) return { ok: true, changed: 0, idle: true, idleMs: args.idleSkipMs + 1, ms: 0 }
@@ -219,6 +219,8 @@ test('vision fallback locates a step when OCR has no matching text', async (t) =
   assert.equal(ov.x, 1280) // 0.5 * 2560 physical frame width, not the 1280 preview width
   assert.equal(ov.y, 800) // 0.5 * 1600 physical frame height, not the 800 preview height
   assert.equal(engine.status().latency.transitions[0].source, 'vision')
+  assert.equal(ov.radius, 44) // point-only anchors keep the configured base
+  assert.equal(engine.status().current.cursorRadius, 44)
 })
 
 test('a boxed vision anchor is re-boxed on a 3x crop before it is shown', async (t) => {
@@ -264,6 +266,32 @@ test('a boxed vision anchor is re-boxed on a 3x crop before it is shown', async 
   assert.equal(engine._anchorHit(st.current.anchor, 880, 992), true)
   assert.equal(engine._anchorHit({ x: 819, y: 992, rect: null }, 880, 992), false)
   assert.equal(st.latency.transitions[0].source, 'vision')
+  assert.equal(helper.lastOverlay().radius, 36)
+  assert.equal(st.current.cursorRadius, 36)
+})
+
+test('cursor radius follows the anchored target and the helper DPI scale', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.scale = 1.5
+  helper.state.lines = [
+    mkLine('小按钮', 100, 100, 120, 48), // 80×32 logical pixels
+    mkLine('大按钮', 500, 300, 300, 100), // 200×67 logical pixels, reaches the cap
+  ]
+  const plan = { steps: [
+    { goal: '点小按钮', hint: '点一下小按钮', why: '', action: 'click', anchor: { text: '小按钮', near: '' } },
+    { goal: '点大按钮', hint: '点一下大按钮', why: '', action: 'click', anchor: { text: '大按钮', near: '' } },
+  ] }
+  const engine = makeEngine({ helper, llm: new FakeLLM(plan), config: { ringRadius: 44 } })
+  t.after(() => engine.dispose())
+  const r = await engine.start({ task: '按目标大小显示光标' })
+  assert.equal(r.grounded, true)
+  assert.equal(helper.lastOverlay().radius, 51)
+  assert.equal(engine.status().current.cursorRadius, 51)
+
+  await engine.control('next')
+  assert.equal(engine.status().stepIndex, 1)
+  assert.equal(helper.lastOverlay().radius, 96)
+  assert.equal(engine.status().current.cursorRadius, 96)
 })
 
 test('control next / pause / resume / stop drive the overlay and caption', async (t) => {

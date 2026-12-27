@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.2.8 — 2026-12-27
+
+### Changed
+- **No upfront plan: the guide now thinks about one next step at a time.** The
+    3–8 step planner (`PLANNER_SYSTEM`, `normalizePlan`, `planMaxSteps`,
+    `planTimeoutMs`) is gone. After start, every real screen change, a verified
+    click, 下一步 and 重来 it captures a fresh screenshot and makes one live
+    decision (`DECISION_SYSTEM`, tag `think`, at most 1,400 tokens) from the task,
+    the app, the foreground window, related installed-app names, and at most six
+    earlier prompts. The answer is exactly one step, or `done` / `blocked` with
+    a message; there is no total and no next-anchor comparison.
+- **A decision can carry its own target box.** One step has `anchor.text`,
+    `anchor.near` and an optional tight 0–1000 `anchor.bbox`. After a live
+    decision the engine tries OCR on the named text first; if that misses it
+    turns the decision's bbox straight into an anchor with a `rect` and does
+    the same 360×240 / 3× zoomed re-box. The separate vision fallback runs
+    only when neither text nor box produced an anchor. `_verifyAfterClick`
+    still runs only for `click` steps; type/key/wait steps only move on from a
+    real screen change or 下一步.
+- **UI and status no longer invent a denominator.** The caption shows a
+    `第 N 步` chip; the status pill shows `第 N 步` while `total` /
+    `totalSteps` are null. `stepsOffered`, `thinkCount`, `thinkMs`,
+    `thinkTotalMs` and each transition's `thinkMs` make the live cost visible.
+    `next` asks for and appends a new step, `retry` asks again and replaces the
+    current prompt, and a failed decision offers 再想一次 / 下一步 / 停止.
+- **Config and latency docs follow the live loop.** Added `thinkTimeoutMs`
+    (45,000 default, 5,000–180,000) for each decision; removed
+    `planMaxSteps`, `advanceThreshold`, `autoAdvance`, `planTimeoutMs`.
+    README and `docs/LATENCY.md` withdraw the old 0.8 s / 1.5 s OCR-only
+    transition target for the full path: a vision call is now part of every
+    state. The published p50 222 / p90 252 ms figure is labelled as the local
+    remainder with a 0 ms stub decision, not a live round-trip. 71 tests total.
 ## 0.2.7 — 2026-12-27
 
 ### Fixed
@@ -8,7 +40,7 @@
   `_init` dropped the old 33 ms interval without clearing it. A leaked interval
   kept ticking and rendering the new window beside the fresh one on every
   radius change. `_init` now stops the previous interval first, so the cursor
-  always has exactly one animation loop. 67 tests total.
+  always has exactly one animation loop. 71 tests total.
 
 ## 0.2.6 — 2026-12-27
 
@@ -19,7 +51,7 @@
   through the helper DPI scale. A large button gets a wide ring and a small
   taskbar icon gets a tight one. Point-only anchors (no bbox) keep
   `ringRadius`; the fitted radius is clamped to 24–96 logical px so the
-  largest targets stay fast. The arrow keeps a fixed size. 67 tests total.
+  largest targets stay fast. The arrow keeps a fixed size. 71 tests total.
 
 ## 0.2.5 — 2026-12-27
 
@@ -31,7 +63,7 @@
   click, before the user could type. Click verification now runs only when
   `step.action === 'click'` (checked both when arming and when the timer
   fires); type / key / scroll / wait / read steps advance only from an actual
-  interface change or menu 下一步. 67 tests total.
+  interface change or menu 下一步. 71 tests total.
 
 ## 0.2.4 — 2026-12-27
 
@@ -55,7 +87,7 @@
   the guide; 继续引导 restores the step and its hint timer. Escalation timers
   stop while the question is shown, and clicks elsewhere are ignored. The
   pause card's 停止 and the programmatic `screen_guide_control(stop)` remain
-  immediate. 67 tests total.
+  immediate. 71 tests total.
 
 ## 0.2.3 — 2026-12-27
 
@@ -68,7 +100,7 @@
   stayed on step 1 and escalated to hint level 3 because every tick was filtered
   out before OCR. The default and sample config now use `0.006`; a regression
   test covers the noise floor and a `0.012` change that reaches the next
-  readable anchor via OCR. 67 tests total.
+  readable anchor via OCR. 71 tests total.
 
 ## 0.2.2 — 2026-12-27
 

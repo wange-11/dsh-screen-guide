@@ -65,7 +65,7 @@
       wrap.classList.toggle('paused', state === 'paused')
       var cur = st.current || null
       var title = state === 'planning' ? '屏幕引导 · 正在思考步骤' : state === 'paused' ? '屏幕引导 · 已暂停' : '屏幕引导'
-      if (cur && state !== 'planning') title += ' · 第 ' + cur.index + '/' + cur.total + ' 步'
+      if (cur && state !== 'planning') title += ' · 第 ' + cur.index + (Number(cur.total) > 0 ? '/' + cur.total : '') + ' 步'
       var sub = state === 'planning' ? '马上就好' : state === 'paused' ? (st.pauseReason === 'sensitive' ? '敏感界面，离开后自动继续' : '按 ' + (st.config && st.config.pauseHotkey || 'Ctrl+Alt+P') + ' 继续') : (cur ? cur.hint : '')
       bPause.textContent = state === 'paused' ? '继续' : '暂停'
       var key = title + '|' + sub + '|' + state

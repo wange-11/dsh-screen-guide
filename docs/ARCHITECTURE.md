@@ -22,7 +22,7 @@
 │ helper/                                                            │
 │   capture.js  ScreenCapturer: DIB BitBlt + 40×24 fingerprint       │
 │   cursor.js   GuideCursor: SDF-rendered animated pointer           │
-│   caption.js  CaptionWindow: shadow card, progress pill, keycaps, buttons    │
+│   caption.js  CaptionWindow: shadow card, step chip, keycaps, buttons    │
 │   render.js   Canvas (premultiplied BGRA) + GDI text rasterizer    │
 │   windows.js  LayeredWindow: WS_EX_LAYERED + UpdateLayeredWindow   │
 │   win32.js    koffi bindings (user32/gdi32/kernel32)               │
@@ -46,25 +46,29 @@
 
 | Tool | Parameters | Notes |
 |---|---|---|
-| `screen_guide_start` | `task` (required), `app` | Calls `engine.start()`; returns plan summary, first step, latency; `render` produces a Chinese summary for the chat model |
+| `screen_guide_start` | `task` (required), `app` | Calls `engine.start()`; returns the one live first step, thinking timings, latency; `render` produces a Chinese summary for the chat model |
 | `screen_guide_status` | — | `engine.status()` |
-| `screen_guide_control` | `action`: next / retry / pause / resume / stop | `engine.control()` |
+| `screen_guide_control` | `action`: next / retry / pause / resume / stop | next = look at the current frame and think a new step; retry = rethink and replace the current hint; `engine.control()` |
 | `screen_guide_setup` | `action`: check / install | Checks helper OCR info or runs `scripts/setup-ocr.mjs` |
 
 ### GuideEngine state machine (`lib/engine.js`)
 
 States: `idle → planning → guiding ⇄ paused → finished | error`.
 
+There is no upfront plan. `steps` is an append-only short history of prompts offered (retry replaces the current item); no total is known. The caption and pill show “第 N 步” only (`total: null` in status; `stepsOffered`, `thinkCount`, `thinkMs`, `thinkTotalMs` are exposed).
+
 ```
-start(task)
-  ├─ caption: thinking "正在思考步骤"
-  ├─ capture frame (raw + 1280px JPEG) + foreground info
-  ├─ VisionLLM.ask(PLANNER_SYSTEM, prompt, jpeg)        ← only model call of the planning phase
-  ├─ normalizePlan(parseJsonLoose(text))
-  ├─ ground step 0 on the SAME frame (no extra capture)
-  ├─ start watch loop (setInterval watchIntervalMs)
-  └─ schedule escalation timers (escalateMs, escalate2Ms)
+start(task, app?)
+  ├─ immediate caption: thinking "正在看屏幕，想下一步"
+  ├─ capture frame (raw + 1280px JPEG) + foreground + related installed apps
+  ├─ VisionLLM.ask(DECISION_SYSTEM, buildDecisionPrompt(...), jpeg)  ← one live call
+  ├─ normalizeDecision(parseJsonLoose(text)) → step | done | blocked
+  ├─ step: keep as the current history item, ground it on the SAME frame
+  ├─ start watch loop (setInterval watchIntervalMs), schedule escalation
+  └─ done / blocked: finish with the model's message
 ```
+
+The decision contract asks for exactly one next step: `{status, app, message, step:{goal,hint,why,action,keys,typeText,anchor:{text,near,bbox},fallback,expect}}`; `anchor.bbox` is a tight 0..1000 `[x1,y1,x2,y2]` box, or null. `buildDecisionPrompt` supplies the task, app, foreground process/title, up to 16 related installed-app candidates (none imply a visible icon), up to six earlier prompts and a reason cue (`start`, `screen-change`, `click`, `next`, `retry`). The prompt forbids planning ahead and the model answers with one step, or `done` / `blocked` with a short message.
 
 Watch loop (`_watchTick`, guarded by `_watchBusy`, `_changeBusy`, `_mutating`):
 
@@ -72,38 +76,38 @@ Watch loop (`_watchTick`, guarded by `_watchBusy`, `_changeBusy`, `_mutating`):
 helper.capture-diff { idleSkipMs }   (a probe without idleSkipMs runs every idleProbeMs)
   changed < threshold  → maybe _checkSensitive() (throttled 800 ms)
   changed ≥ threshold  → _handleChange()
-        settle wait → capture frame + foreground → _ocrTwoStage()
-        curInfo  = findAnchor(step.anchor,       threshold 0.50)
-        nextInfo = findAnchor(nextStep.anchor,   threshold 0.72)
-        advance   = next && ((nextInfo && (big || !curInfo)) || (big && !curInfo))
-        finalDone = !next && big && !curInfo
-        else if big && !curInfo → re-ground same step (new dialog/popup)
-        else if curInfo → move cursor if it shifted > 12 px
+        settle wait → capture frame + JPEG + foreground → thinking caption
+        → _thinkDecision('screen-change') → _applyDecision(...)
+             step    → ground it (OCR first, then the decision bbox, then vision fallback)
+             done    → finish
+             blocked → finish with the model's reason
 ```
+
+Every real screen change asks a fresh question about the new frame — there is no next-anchor comparison and no `autoAdvance` setting. A verified click also recaptures and thinks (reason `click`). Manual `next` recaptures and appends a new decision; `retry` recaptures and replaces the current history item. While the call is pending the caption says “看到新界面，正在想下一步” / “好，你在继续，正在看下一步” / “再看一眼，重新想一次”. A failed decision shows “刚才没想出来下一步” with 再想一次 / 下一步 / 停止 buttons. Events: `think-start`, `think`, `think-error`, `think-failed`; `thinkMs` is the last decision and `thinkTotalMs` accumulates all of them.
 
 `_ocrTwoStage(frame, fg, evaluate)`:
 
 1. Crop to the foreground window (if it covers < 88% of the frame and is at least 160×80) → OCR crop. Coordinates are offset back to screen space.
 2. If `evaluate(lines)` found nothing → OCR the full frame.
 
-`_resolveStep` combines OCR (crop → full) with the vision fallback (`FALLBACK_SYSTEM`; 0..1000 coordinates scaled to the physical frame size plus the frame origin; a valid `bbox` centre is preferred over x/y and the box is kept as pixel `rect`). If the fallback answer is boxed, `_refineVisionAnchor` takes a 360×240 crop around its centre from the 1280-wide JPEG, enlarges it 3× and asks one focused `refine` vision call (`buildVisionRefinePrompt`) to re-box the actual control, then maps that box back and replaces the first point. Refinement runs only for boxed fallback anchors, never for OCR; if it errors or says not found, the first anchor is kept. Events: `vision-anchor`, `vision-refined`, `fallback-error`, `refine-error`. A candidate that covers less than 85% of its OCR line is weighted by `0.2 + 0.8 × coverage`, so a word inside a chat sentence cannot become an anchor; the planner prompt requires an actionable label and a Win-search path when no shortcut is visibly confirmed. Latency of each transition is recorded in `s.transitions` (`source`, `ocrMs`, `matchMs`, `visionMs`, `totalMs`; a boxed fallback's `visionMs` includes both calls); `status()` exposes p50/p90.
+`_resolveStep` grounds the decision locally. If the step names visible `anchor.text`, two-stage OCR with `findAnchor` (threshold 0.6) supplies the pixel anchor. If that misses and the same decision has a valid `anchor.bbox`, `normalizeFallback({found:true,bbox,confidence:.8})` turns it into a pixel anchor with `rect` and source `vision` (`vision-anchor {from:'decision'}`); `_refineVisionAnchor` then takes a 360×240 crop around its centre from the 1280-wide JPEG, enlarges it 3× and asks one focused `refine` vision call (`buildVisionRefinePrompt`) to re-box the actual control before mapping the box back. If no anchor exists and `fallbackToVision` is on, one extra `FALLBACK_SYSTEM`/`buildFallbackPrompt` call proposes a bbox, with the same optional refine. Refinement only applies to boxed answers, never OCR; an error or not-found keeps the first anchor. Events: `vision-anchor`, `vision-refined`, `fallback-error`, `refine-error`. A candidate that covers less than 85% of its OCR line is weighted by `0.2 + 0.8 × coverage`, so a word inside a chat sentence cannot become an anchor; the prompt requires an actionable label and a Win-search path when no shortcut is visibly confirmed. Each transition in `s.transitions` records `source`, `ocrMs`, `matchMs`, `visionMs`, `thinkMs`, `totalMs`; `status()` exposes p50/p90.
 
 Click handling:
 
 - Helper polls `GetAsyncKeyState(VK_LBUTTON)` every 25 ms and emits `{event:'click', x, y}`.
-- `_onGlobalClick`: for `action: 'click'` steps only, inside the anchor rect (+10 px) or within `max(46, ringRadius*1.25)` px → schedule `_verifyAfterClick` after 380 ms (capture + OCR; advance if next anchor appears / current disappeared). For type / key / scroll / wait / read steps an anchor-hit click is just a focus click: it never arms verification and never counts as completion; those steps advance only from a real screen change or 下一步.
-- Outside → gentle correction caption ("这里不是目标位置…") + re-emphasize cursor (throttled 4.5 s).
+- `_onGlobalClick`: for `action: 'click'` steps only, inside the anchor rect (+10 px) or within `max(46, ringRadius*1.25)` px → schedule `_verifyAfterClick` after 380 ms. It captures a fresh frame and foreground, then calls `_thinkDecision('click')` and applies the resulting `step` / `done` / `blocked`. For type / key / scroll / wait / read steps an anchor-hit click is just a focus click: it never arms verification and never counts as completion; those steps move on from a real screen change or 下一步.
+- Outside → gentle correction caption (“这里不是目标位置…”) + re-emphasize cursor (throttled 4.5 s).
 - Caption buttons arrive as `caption-click` events (`next` / `retry` / `stop` / `resume`); global clicks within 300 ms after a caption click are ignored. In a running guide, `stop`/`close` opens a confirmation card with 确认停止 / 继续引导; only a second stop calls `control('stop')`, while `stay` restores the step and reschedules escalation. `_stopConfirm` also makes `_onGlobalClick` ignore clicks while the card is shown. Caption buttons fire only when left-button down and up hit the same button, so a stray mouse-up or drag cannot trigger one. The paused-card stop and programmatic `stop` end directly.
 
 Escalation:
 
-- `_escalate(2)`: caption `why` becomes "完成后：…" (or fallback), cursor emphasis 2.
-- `_escalate(3)`: caption title becomes "目标：…", `why` merges hint + position + expectation, cursor emphasis 3.
-- Any advance/retry/next resets the timers.
+- `_escalate(2)`: caption `why` becomes “完成后：…” (or fallback), cursor emphasis 2.
+- `_escalate(3)`: caption title becomes “目标：…”, `why` merges hint + position + expectation, cursor emphasis 3.
+- Every new decision or retry resets the timers; the text and action come from that step (no precomputed next hint).
 
 Sensitive windows: every ~800 ms (only when the diff is quiet) `foreground()` is compared against `sensitivePatterns`; hit → `pause({reason:'sensitive'})`; leaving → auto `resume`.
 
-Finish: `_finish(kind, message)` hides the cursor, shows the review caption (green check badge for `done`), records a summary, and auto-hides after 9 s.
+Finish: `_finish(kind, message)` hides the cursor, shows the review caption (green check badge for `done`), records a summary (`stepsOffered`, `thinkCount`, `thinkMs`, `thinkTotalMs`, durations), and auto-hides after 9 s.
 
 ## Native helper (`helper/`)
 
@@ -161,7 +165,7 @@ Emphasis 1–3 multiplies animation speed (×1, ×1.45, ×1.9), ripple amplitude
 
 Fixed bottom dock: the visible card sits at `y = workArea.bottom − 44·scale − cardHeight`; a transparent 20-logical-px margin around it holds the soft drop shadow (cached by geometry). Layout is computed from measured text; the window is recreated only when its size changes. Frames are cached by `JSON(state, hover, dotPhase)` (bounded to 24).
 
-Contents: a step-progress pill (done dots, an accent pill around the current step dot, `n/N`), 17 px/600 title (wraps to available width), right-aligned raised buttons (primary = accent with a top highlight), optional "why" line, optional keycap row (`label [key] + [key] …`) with a bottom lip, green check badge for `tone: 'done'`, three animated dots for `thinking` (320 ms timer). Hover highlights buttons via `WM_MOUSEMOVE`; `WM_LBUTTONUP` hit-tests buttons and emits `caption-click`. `WS_EX_NOACTIVATE` keeps keyboard focus in the app being taught.
+Contents: a step chip (第 N 步, no total), 17 px/600 title (wraps to available width), right-aligned raised buttons (primary = accent with a top highlight), optional "why" line, optional keycap row (`label [key] + [key] …`) with a bottom lip, green check badge for `tone: 'done'`, three animated dots for `thinking` (320 ms timer). Hover highlights buttons via `WM_MOUSEMOVE`; `WM_LBUTTONUP` hit-tests buttons and emits `caption-click`. `WS_EX_NOACTIVATE` keeps keyboard focus in the app being taught.
 
 ### Text rendering (`render.js`)
 
@@ -178,7 +182,7 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 
 - Overlay cursor is click-through; caption is non-activating; no input synthesis anywhere in the codebase.
 - Local routes validate `Origin` (dsh-app://, localhost, file://) and require `application/json` for writes; settings keys are whitelisted and value-checked.
-- Logs contain no screen content; screenshots never leave the machine except as downscaled JPEG to the user-configured model route for planning / fallback (plus one zoomed crop for a boxed refine).
+- Logs contain no screen content; screenshots never leave the machine except as the 1280-wide JPEG sent for each live next-step decision or fallback (plus one zoomed crop for a boxed refine).
 - The helper only listens on stdio (no TCP port).
 
 ## File map
@@ -188,7 +192,7 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `lib/index.js` | plugin entry |
 | `lib/engine.js` | GuideEngine |
 | `lib/text.js` | anchor matching |
-| `lib/prompts.js` | prompts, JSON repair, plan/fallback normalisation |
+| `lib/prompts.js` | decision/fallback prompts, JSON repair, normalisation |
 | `lib/vision-refine.js` | 3× crop-and-zoom for the vision anchor re-check |
 | `lib/cursor-size.js` | bbox → target-fitted cursor radius (24–96 logical px) |
 | `lib/apps.js` | local shortcut names that overlap the task (look-alike app disambiguation) |
@@ -206,4 +210,4 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `helper/ocr-client.js` / `helper/ocr-worker.py` | OCR |
 | `client/pill.js` | DSH UI status pill |
 | `scripts/*` | setup, smoke tests, demo, syntax check |
-| `test/*` | 67 unit tests |
+| `test/*` | 71 unit tests |

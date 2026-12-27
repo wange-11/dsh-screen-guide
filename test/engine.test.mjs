@@ -7,6 +7,15 @@ import jpeg from 'jpeg-js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+async function waitFor(predicate, ms = 1500) {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    if (predicate()) return true
+    await sleep(8)
+  }
+  return !!predicate()
+}
+
 const mkLine = (text, x, y, w = 200, h = 28) => ({ text, x, y, w, h, words: [{ text, x, y, w, h }] })
 
 class FakeHelper extends EventEmitter {
@@ -27,7 +36,7 @@ class FakeHelper extends EventEmitter {
     const st = this.state
     switch (cmd) {
       case 'init': return { ok: true, version: '0.1.0', ...(st.scale ? { scale: st.scale } : {}) }
-      case 'capture-frame': return { ok: true, path: `frame-${++st.frameSeq}.bgra`, width: 2560, height: 1600, x: 0, y: 0, ...(args.jpeg ? { jpeg: 'ZmFrZS1qcGVn', jpegWidth: 1280, jpegHeight: 800 } : {}) }
+      case 'capture-frame': return { ok: true, path: 'frame-' + (++st.frameSeq) + '.bgra', width: 2560, height: 1600, x: 0, y: 0, ...(args.jpeg ? { jpeg: 'ZmFrZS1qcGVn', jpegWidth: 1280, jpegHeight: 800 } : {}) }
       case 'capture-diff': {
         if (args.idleSkipMs && !args.reset && st.idle) return { ok: true, changed: 0, idle: true, idleMs: args.idleSkipMs + 1, ms: 0 }
         return { ok: true, changed: st.diff, ms: 1 }
@@ -49,13 +58,26 @@ class FakeHelper extends EventEmitter {
 }
 
 class FakeLLM {
-  constructor(plan, fallback = { found: false }) { this.plan = plan; this.fallback = fallback; this.calls = [] }
+  constructor(decisions, fallback = { found: false }, refine = { found: false }) {
+    this.decisions = Array.isArray(decisions) ? decisions.slice() : [decisions]
+    this.fallback = fallback
+    this.refine = refine
+    this.calls = []
+    this.thinkIndex = 0
+  }
   async ask(opts) {
     this.calls.push(opts)
-    if (opts.tag === 'plan') return { text: JSON.stringify(this.plan), ms: 40 }
-    return { text: JSON.stringify(this.fallback), ms: 25 }
+    if (opts.tag === 'think') {
+      const d = this.decisions[Math.min(this.thinkIndex++, this.decisions.length - 1)]
+      if (typeof d === 'function') return { text: JSON.stringify(d(opts)), ms: 40 }
+      return { text: JSON.stringify(d), ms: 40 }
+    }
+    if (opts.tag === 'fallback') return { text: JSON.stringify(this.fallback), ms: 25 }
+    if (opts.tag === 'refine') return { text: JSON.stringify(this.refine), ms: 25 }
+    throw new Error('unexpected model tag ' + opts.tag)
   }
 }
+const thinkCalls = (llm) => llm.calls.filter((c) => c.tag === 'think')
 
 let solidJpegCache = ''
 function solidJpegBase64() {
@@ -67,14 +89,32 @@ function solidJpegBase64() {
   return solidJpegCache
 }
 
-const PLAN2 = {
-  app: 'Python Setup',
-  done: '看到 Setup was successful 即完成',
-  steps: [
-    { goal: '勾选 PATH', hint: '点一下 Add python.exe to PATH', why: '勾上后命令行能直接运行 python', action: 'click', expect: '小方框里出现对勾', anchor: { text: 'Add python.exe to PATH', near: '' } },
-    { goal: '开始安装', hint: '点右下角的 Install Now', why: '开始复制文件', action: 'click', keys: [], anchor: { text: 'Install Now', near: '' } },
-  ],
-}
+const stepDecision = (step, app = 'Python Setup', message = '') => ({ status: 'step', app, message, step })
+
+const D1 = stepDecision({
+  goal: '勾选 PATH',
+  hint: '点一下 Add python.exe to PATH',
+  why: '勾上后命令行能直接运行 python',
+  action: 'click',
+  keys: [],
+  typeText: '',
+  anchor: { text: 'Add python.exe to PATH', near: '', bbox: null },
+  fallback: '',
+  expect: '小方框里出现对勾',
+})
+const D2 = stepDecision({
+  goal: '开始安装',
+  hint: '点右下角的 Install Now',
+  why: '开始复制文件',
+  action: 'click',
+  keys: [],
+  typeText: '',
+  anchor: { text: 'Install Now', near: '', bbox: null },
+  fallback: '',
+  expect: '进入安装进度',
+})
+const DONE = { status: 'done', app: 'Python Setup', message: '看到 Setup was successful，已经完成' }
+const DECISIONS = [D1, D2, DONE]
 
 function makeEngine({ helper, llm, config = {} }) {
   const cfg = normalizeConfig({
@@ -85,7 +125,6 @@ function makeEngine({ helper, llm, config = {} }) {
     escalateMs: 60000,
     escalate2Ms: 120000,
     changeThreshold: 0.006,
-    advanceThreshold: 0.035,
     ...config,
   })
   if (config.escalateMs != null) cfg.escalateMs = config.escalateMs
@@ -97,20 +136,24 @@ function makeEngine({ helper, llm, config = {} }) {
 const SCREEN1 = [mkLine('Add python.exe to PATH', 700, 720, 300, 26), mkLine('Install Now', 1500, 1100, 160, 40), mkLine('Cancel', 1700, 1100, 100, 40)]
 const SCREEN2 = [mkLine('Install Now', 1500, 1100, 160, 40), mkLine('Setup was successful', 900, 500, 320, 30)]
 
-test('start plans once and grounds step 1 via OCR', async (t) => {
+test('start makes one live decision and grounds step 1 via OCR', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const llm = new FakeLLM(PLAN2)
+  const llm = new FakeLLM(DECISIONS)
   const engine = makeEngine({ helper, llm })
   t.after(() => engine.dispose())
 
   const r = await engine.start({ task: '安装 Python 并勾选 PATH' })
   assert.equal(r.ok, true)
-  assert.equal(r.steps.length, 2)
+  assert.equal(r.steps.length, 1) // no upfront step list
+  assert.equal(r.steps[0].goal, '勾选 PATH')
   assert.equal(r.grounded, true)
-  assert.equal(llm.calls.length, 1) // planner only, no fallback
-  assert.equal(llm.calls[0].tag, 'plan')
-  assert.ok(llm.calls[0].maxTokens >= 3000) // 8 steps + reasoning must not be cut off at max-tokens
+  assert.equal(r.thinkCount, 1)
+  assert.equal(llm.calls.length, 1) // one live decision, no fallback
+  assert.equal(llm.calls[0].tag, 'think')
+  assert.equal(llm.calls[0].maxTokens, 1400)
+  assert.ok(llm.calls[0].prompt.includes('这是第一条引导'))
+  assert.ok(llm.calls[0].prompt.includes('安装 Python 并勾选 PATH'))
 
   const ov = helper.lastOverlay()
   assert.equal(ov.x, 850)
@@ -118,101 +161,114 @@ test('start plans once and grounds step 1 via OCR', async (t) => {
   const cap = helper.lastCaption()
   assert.equal(cap.mode, 'hint')
   assert.equal(cap.step, 1)
-  assert.equal(cap.total, 2)
+  assert.equal(cap.total, 0)
+  assert.equal(cap.chip, '第 1 步')
   assert.equal(cap.title, '点一下 Add python.exe to PATH')
   assert.equal(cap.why, '勾上后命令行能直接运行 python')
 
   const st = engine.status()
   assert.equal(st.state, 'guiding')
   assert.equal(st.stepIndex, 0)
+  assert.equal(st.totalSteps, null)
+  assert.equal(st.stepsOffered, 1)
+  assert.equal(st.thinkCount, 1)
+  assert.equal(st.current.total, null)
   assert.equal(st.latency.count, 1)
   assert.equal(st.latency.transitions[0].source, 'ocr')
   assert.ok(st.latency.transitions[0].ocrMs >= 80)
 })
 
-test('interface change auto-advances to the next step without calling the model', async (t) => {
+test('a screen change makes a fresh decision with the history, not a precomputed next step', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const llm = new FakeLLM(PLAN2)
+  const llm = new FakeLLM(DECISIONS)
   const engine = makeEngine({ helper, llm })
   t.after(() => engine.dispose())
 
   await engine.start({ task: '安装 Python' })
   helper.state.lines = SCREEN2
   helper.state.diff = 0.08
-  await sleep(260)
+  assert.equal(await waitFor(() => thinkCalls(llm).length >= 2), true)
   helper.state.diff = 0
+  assert.equal(await waitFor(() => engine.status().stepIndex === 1), true)
 
   const st = engine.status()
   assert.equal(st.stepIndex, 1)
   assert.equal(st.current.goal, '开始安装')
+  assert.equal(st.stepsOffered, 2)
   assert.equal(helper.lastOverlay().x, 1580)
   assert.equal(helper.lastOverlay().y, 1120)
-  assert.equal(llm.calls.length, 1) // still planner only: local match handled the transition
+  assert.equal(llm.calls.length, 2) // the second call was made after seeing the new screen
+  assert.deepEqual(llm.calls.map((c) => c.tag), ['think', 'think'])
+  assert.ok(llm.calls[1].prompt.includes('屏幕刚刚发生了变化'))
+  assert.ok(llm.calls[1].prompt.includes('勾选 PATH')) // previous suggestion is context only
+  assert.ok(llm.calls[1].prompt.includes('点一下 Add python.exe to PATH'))
+  assert.ok(!llm.calls[1].prompt.includes('开始安装：'))
   assert.equal(st.latency.count, 2)
   assert.equal(st.latency.transitions[1].source, 'ocr')
   assert.ok(st.latency.transitions[1].totalMs >= 0)
+  assert.equal(st.latency.transitions[1].step, 2)
 })
 
-test('small popup-sized change (.012) advances; idle noise does not trigger OCR', async (t) => {
+test('small popup-sized change (.012) also gets a fresh decision; idle noise does not trigger a model call', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const llm = new FakeLLM(PLAN2)
+  const llm = new FakeLLM(DECISIONS)
   const engine = makeEngine({ helper, llm })
   t.after(() => engine.dispose())
 
   await engine.start({ task: '安装 Python' })
-  const ocrCalls = () => helper.calls.filter(([cmd]) => cmd === 'ocr').length
-  const ocrBeforeNoise = ocrCalls()
-  helper.state.diff = 0.0004 // measured idle noise of the 40×24 luminance fingerprint
+  helper.state.diff = 0.0004 // measured idle noise of the 40x24 luminance fingerprint
   await sleep(180)
   assert.equal(engine.status().stepIndex, 0)
-  assert.equal(ocrCalls(), ocrBeforeNoise)
+  assert.equal(llm.calls.length, 1)
 
   helper.state.lines = SCREEN2
-  helper.state.diff = 0.012 // measured WorkBuddy account-menu change (~0.011–0.016)
-  for (let i = 0; i < 60; i++) {
-    if (engine.status().stepIndex === 1 && helper.lastOverlay()?.x === 1580) break
-    await sleep(25)
-  }
+  helper.state.diff = 0.012 // measured WorkBuddy account-menu change (~0.011-0.016)
+  assert.equal(await waitFor(() => thinkCalls(llm).length >= 2), true)
   helper.state.diff = 0
-  assert.equal(engine.status().stepIndex, 1)
+  assert.equal(await waitFor(() => engine.status().stepIndex === 1), true)
   assert.equal(engine.status().current.goal, '开始安装')
   assert.equal(helper.lastOverlay().x, 1580)
-  assert.equal(llm.calls.length, 1) // the local OCR path still handles the transition
+  assert.equal(llm.calls.length, 2)
 })
 
 test('idle fast-path still probes for input-free screen changes', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
   helper.state.idle = true
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2), config: { watchIntervalMs: 30, idleSkipMs: 2500, idleProbeMs: 180 } })
+  const llm = new FakeLLM(DECISIONS)
+  const engine = makeEngine({ helper, llm, config: { watchIntervalMs: 30, idleSkipMs: 2500, idleProbeMs: 180 } })
   t.after(() => engine.dispose())
 
   await engine.start({ task: '安装 Python' })
   await sleep(90) // several ticks take the idle-skip path
   helper.state.lines = SCREEN2
   helper.state.diff = 0.08 // e.g. another process opened the window
-  for (let i = 0; i < 40 && engine.status().stepIndex === 0; i++) await sleep(25)
+  assert.equal(await waitFor(() => thinkCalls(llm).length >= 2), true)
+  helper.state.diff = 0
+  assert.equal(await waitFor(() => engine.status().stepIndex === 1), true)
 
-  assert.equal(engine.status().stepIndex, 1)
   assert.ok(helper.calls.some(([cmd, args]) => cmd === 'capture-diff' && args.idleSkipMs))
   assert.ok(helper.calls.some(([cmd, args]) => cmd === 'capture-diff' && !args.idleSkipMs && !args.reset))
 })
 
-test('vision fallback locates a step when OCR has no matching text', async (t) => {
+test('vision fallback locates the decision when OCR has no matching text', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = [mkLine('Welcome', 100, 100, 200, 30)]
-  const plan = { steps: [{ goal: '打开高级选项', hint: '点左下角 Advanced options', why: '', action: 'click', anchor: { text: 'Advanced options', near: '' }, fallback: '左下角蓝色链接' }] }
-  const llm = new FakeLLM(plan, { found: true, x: 500, y: 500, label: 'Advanced options', confidence: 0.8 })
+  const d = stepDecision({
+    goal: '打开高级选项', hint: '点左下角 Advanced options', why: '', action: 'click', keys: [], typeText: '',
+    anchor: { text: 'Advanced options', near: '', bbox: null }, fallback: '左下角蓝色链接', expect: '',
+  })
+  const llm = new FakeLLM(d, { found: true, x: 500, y: 500, label: 'Advanced options', confidence: 0.8 })
   const engine = makeEngine({ helper, llm })
   t.after(() => engine.dispose())
 
   const r = await engine.start({ task: '打开高级选项' })
   assert.equal(r.ok, true)
   assert.equal(r.grounded, true)
+  assert.deepEqual(llm.calls.map((c) => c.tag), ['think', 'fallback'])
   const fallbackCall = llm.calls.find((c) => c.tag === 'fallback')
-  assert.ok(fallbackCall)
   assert.equal(llm.calls.filter((c) => c.tag === 'fallback').length, 1)
   assert.ok(fallbackCall.maxTokens >= 600) // reasoning models need room for internal thinking plus JSON
   const ov = helper.lastOverlay()
@@ -223,17 +279,22 @@ test('vision fallback locates a step when OCR has no matching text', async (t) =
   assert.equal(engine.status().current.cursorRadius, 44)
 })
 
-test('a boxed vision anchor is re-boxed on a 3x crop before it is shown', async (t) => {
+test('a boxed decision anchor is re-boxed on a 3x crop before it is shown', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = [mkLine('Welcome', 100, 100, 200, 30)]
-  const plan = { steps: [{ goal: '打开 Edge', hint: '点任务栏中的 Edge', why: '', action: 'click', anchor: { text: 'Microsoft Edge', near: '' }, fallback: '屏幕最底部任务栏的蓝绿色旋涡图标' }] }
-  const llm = new FakeLLM(plan)
+  const dBox = stepDecision({
+    goal: '打开 Edge', hint: '点任务栏中的 Edge', why: '', action: 'click', keys: [], typeText: '',
+    anchor: { text: 'Microsoft Edge', near: '', bbox: [300, 600, 340, 640] },
+    fallback: '屏幕最底部任务栏的蓝绿色旋涡图标', expect: '',
+  }, 'Microsoft Edge')
+  const llm = new FakeLLM(dBox)
+  const baseAsk = llm.ask.bind(llm)
   llm.ask = async (opts) => {
-    llm.calls.push(opts)
-    if (opts.tag === 'plan') return { text: JSON.stringify(plan), ms: 40 }
-    if (opts.tag === 'fallback') return { text: JSON.stringify({ found: true, bbox: [300, 600, 340, 640], label: '任务栏图标', confidence: 0.8 }), ms: 25 }
-    if (opts.tag === 'refine') return { text: JSON.stringify({ found: true, bbox: [549, 470, 618, 530], label: 'Microsoft Edge', confidence: 0.93 }), ms: 25 }
-    throw new Error('unexpected model tag ' + opts.tag)
+    if (opts.tag === 'refine') {
+      llm.calls.push(opts)
+      return { text: JSON.stringify({ found: true, bbox: [549, 470, 618, 530], label: 'Microsoft Edge', confidence: 0.93 }), ms: 25 }
+    }
+    return baseAsk(opts)
   }
   const valid = solidJpegBase64()
   const originalCall = helper.call.bind(helper)
@@ -247,8 +308,8 @@ test('a boxed vision anchor is re-boxed on a 3x crop before it is shown', async 
   const r = await engine.start({ task: '打开 Edge' })
   assert.equal(r.ok, true)
   assert.equal(r.grounded, true)
-  assert.deepEqual(llm.calls.map((c) => c.tag), ['plan', 'fallback', 'refine'])
-  const refine = llm.calls[2]
+  assert.deepEqual(llm.calls.map((c) => c.tag), ['think', 'refine']) // the decision box is already usable
+  const refine = llm.calls[1]
   assert.ok(refine.prompt.includes('x=499, y=500')) // first-pass centre in the 360x240 crop
   assert.ok(refine.prompt.includes('3 倍'))
   const crop = jpeg.decode(Buffer.from(refine.jpegBase64, 'base64'), { useTArray: true })
@@ -274,14 +335,12 @@ test('cursor radius follows the anchored target and the helper DPI scale', async
   const helper = new FakeHelper()
   helper.state.scale = 1.5
   helper.state.lines = [
-    mkLine('小按钮', 100, 100, 120, 48), // 80×32 logical pixels
-    mkLine('大按钮', 500, 300, 300, 100), // 200×67 logical pixels, reaches the cap
+    mkLine('小按钮', 100, 100, 120, 48), // 80x32 logical pixels
+    mkLine('大按钮', 500, 300, 300, 100), // 200x67 logical pixels, reaches the cap
   ]
-  const plan = { steps: [
-    { goal: '点小按钮', hint: '点一下小按钮', why: '', action: 'click', anchor: { text: '小按钮', near: '' } },
-    { goal: '点大按钮', hint: '点一下大按钮', why: '', action: 'click', anchor: { text: '大按钮', near: '' } },
-  ] }
-  const engine = makeEngine({ helper, llm: new FakeLLM(plan), config: { ringRadius: 44 } })
+  const small = stepDecision({ goal: '点小按钮', hint: '点一下小按钮', why: '', action: 'click', keys: [], typeText: '', anchor: { text: '小按钮', near: '', bbox: null }, fallback: '', expect: '' })
+  const big = stepDecision({ goal: '点大按钮', hint: '点一下大按钮', why: '', action: 'click', keys: [], typeText: '', anchor: { text: '大按钮', near: '', bbox: null }, fallback: '', expect: '' })
+  const engine = makeEngine({ helper, llm: new FakeLLM([small, big]), config: { ringRadius: 44 } })
   t.after(() => engine.dispose())
   const r = await engine.start({ task: '按目标大小显示光标' })
   assert.equal(r.grounded, true)
@@ -297,11 +356,12 @@ test('cursor radius follows the anchored target and the helper DPI scale', async
 test('control next / pause / resume / stop drive the overlay and caption', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS) })
   t.after(() => engine.dispose())
   await engine.start({ task: '安装 Python' })
 
-  await engine.control('next')
+  const nextResult = await engine.control('next')
+  assert.equal(nextResult.ok, true)
   assert.equal(engine.status().stepIndex, 1)
   assert.equal(helper.lastOverlay().x, 1580)
 
@@ -320,16 +380,39 @@ test('control next / pause / resume / stop drive the overlay and caption', async
   assert.equal(engine.status().summary.kind, 'stopped')
 })
 
+test('control retry asks for one fresh suggestion and replaces the current one', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = SCREEN1
+  const alt = stepDecision({
+    goal: '重新勾选 PATH', hint: '点左边的 Add python.exe to PATH', why: '试试更准确的位置', action: 'click',
+    keys: [], typeText: '', anchor: { text: 'Add python.exe to PATH', near: '', bbox: null }, fallback: '', expect: '出现对勾',
+  })
+  const llm = new FakeLLM([D1, alt])
+  const engine = makeEngine({ helper, llm })
+  t.after(() => engine.dispose())
+  await engine.start({ task: '安装 Python' })
+
+  const r = await engine.control('retry')
+  assert.equal(r.ok, true)
+  const st = engine.status()
+  assert.equal(st.stepIndex, 0)
+  assert.equal(st.stepsOffered, 1) // replaced, not appended
+  assert.equal(st.current.goal, '重新勾选 PATH')
+  assert.equal(st.thinkCount, 2)
+  assert.ok(llm.calls[1].prompt.includes('用户点了「重来」'))
+  assert.ok(llm.calls[1].prompt.includes('勾选 PATH'))
+})
+
 test('caption buttons and hotkey events work through helper events', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS) })
   t.after(() => engine.dispose())
   await engine.start({ task: '安装 Python' })
 
   helper.emit('caption-click', { id: 'next' })
-  await sleep(120)
-  assert.equal(engine.status().stepIndex, 1)
+  assert.equal(await waitFor(() => engine.status().stepIndex === 1), true)
+  assert.equal(engine.status().current.goal, '开始安装')
 
   helper.emit('hotkey', { action: 'pause' })
   await sleep(60)
@@ -343,7 +426,7 @@ test('caption buttons and hotkey events work through helper events', async (t) =
 test('caption stop needs a confirming click and stay restores the step', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2), config: { escalateMs: 80, escalate2Ms: 200 } })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS), config: { escalateMs: 80, escalate2Ms: 200 } })
   t.after(() => engine.dispose())
   await engine.start({ task: '安装 Python' })
   const hintTitle = helper.lastCaption().title
@@ -388,34 +471,38 @@ test('caption stop needs a confirming click and stay restores the step', async (
   assert.equal(helper.lastCaption().title, '引导已停止')
 })
 
-test('a click on the highlighted target triggers verification and advances', async (t) => {
+test('a click on the highlighted target triggers a fresh click-context decision', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  const llm = new FakeLLM(DECISIONS)
+  const engine = makeEngine({ helper, llm })
   t.after(() => engine.dispose())
   await engine.start({ task: '安装 Python' })
 
   helper.state.lines = SCREEN2 // the click "worked": screen now shows the next page
   helper.emit('click', { x: 850, y: 733 })
-  await sleep(650)
+  assert.equal(await waitFor(() => engine.status().stepIndex === 1, 2000), true)
   const st = engine.status()
-  assert.equal(st.stepIndex, 1)
   assert.equal(st.current.goal, '开始安装')
   assert.equal(helper.lastOverlay().x, 1580)
+  assert.equal(llm.calls.length, 2)
+  assert.ok(llm.calls[1].prompt.includes('用户刚点了你上一轮圈出的目标'))
+  assert.ok(llm.calls[1].prompt.includes('勾选 PATH'))
 })
 
 test('a click that only focuses a type step does not verify-advance', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = [mkLine('地址栏', 600, 90, 220, 30), mkLine('新建标签页', 800, 300, 200, 40)]
-  const plan = {
-    app: 'Microsoft Edge',
-    steps: [
-      { goal: '输入 AutoCAD 官网地址', hint: '点一下地址栏输入网址', why: '先打开官网', action: 'type', keys: ['Enter'], typeText: 'https://www.autodesk.com.cn', anchor: { text: '地址栏', near: '' } },
-      { goal: '打开产品菜单', hint: '点顶部产品', why: '', action: 'click', anchor: { text: '产品', near: '' } },
-    ],
-  }
-  const llm = new FakeLLM(plan)
-  const engine = makeEngine({ helper, llm, config: { autoAdvance: true } })
+  const dType = stepDecision({
+    goal: '输入 AutoCAD 官网地址', hint: '点一下地址栏输入网址', why: '先打开官网', action: 'type', keys: ['Enter'],
+    typeText: 'https://www.autodesk.com.cn', anchor: { text: '地址栏', near: '', bbox: null }, fallback: '', expect: '',
+  }, 'Microsoft Edge')
+  const dNext = stepDecision({
+    goal: '打开产品菜单', hint: '点顶部产品', why: '', action: 'click', keys: [], typeText: '',
+    anchor: { text: '产品', near: '', bbox: null }, fallback: '', expect: '',
+  }, 'Microsoft Edge')
+  const llm = new FakeLLM([dType, dNext])
+  const engine = makeEngine({ helper, llm })
   t.after(() => engine.dispose())
   await engine.start({ task: '进入 AutoCAD 官网' })
 
@@ -423,8 +510,8 @@ test('a click that only focuses a type step does not verify-advance', async (t) 
   assert.ok(anchor)
   assert.equal(engine.status().current.action, 'type')
 
-  // The user clicked the address bar to focus it. The OCR label is gone and
-  // the next step's label is not on screen: the old fallback wrongly advanced.
+  // The user clicked the address bar to focus it. A focus click must not be
+  // treated as completing a type step; only a fresh screen check can move on.
   helper.state.lines = [mkLine('新建标签页', 800, 300, 200, 40)]
   const frameCalls = () => helper.calls.filter(([cmd]) => cmd === 'capture-frame').length
   const framesBefore = frameCalls()
@@ -444,7 +531,7 @@ test('a click that only focuses a type step does not verify-advance', async (t) 
 test('a wrong click gets a gentle correction and keeps the step', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS) })
   t.after(() => engine.dispose())
   await engine.start({ task: '安装 Python' })
 
@@ -460,7 +547,7 @@ test('a wrong click gets a gentle correction and keeps the step', async (t) => {
 test('sensitive foreground window pauses and resumes automatically', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS) })
   t.after(() => engine.dispose())
   await engine.start({ task: '安装 Python' })
 
@@ -482,7 +569,7 @@ test('sensitive foreground window pauses and resumes automatically', async (t) =
 test('stalling escalates hints in three levels', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2), config: { escalateMs: 90, escalate2Ms: 200 } })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS), config: { escalateMs: 90, escalate2Ms: 200 } })
   t.after(() => engine.dispose())
   await engine.start({ task: '安装 Python' })
   assert.equal(engine.status().hintLevel, 1)
@@ -496,22 +583,56 @@ test('stalling escalates hints in three levels', async (t) => {
   assert.ok(helper.lastCaption().title.startsWith('目标：'))
 })
 
-test('start reports a readable error when the planner returns no steps', async (t) => {
+test('start reports a readable ending when the first screenshot is already done', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = []
-  const llm = new FakeLLM({ app: '桌面', done: '已经完成', steps: [] })
+  const llm = new FakeLLM([{ status: 'done', app: '桌面', message: '当前窗口已经是最大化了' }])
   const engine = makeEngine({ helper, llm })
   t.after(() => engine.dispose())
   const r = await engine.start({ task: '把窗口最大化' })
   assert.equal(r.ok, true)
   assert.equal(r.steps.length, 0)
+  assert.equal(r.message, '当前窗口已经是最大化了')
   assert.equal(engine.status().state, 'finished')
+  assert.equal(engine.status().summary.kind, 'empty')
   assert.equal(helper.lastCaption().title, '本次引导结束')
 })
 
-test('planner failure surfaces as a caption and an error result', async (t) => {
+test('a blocked decision ends with a readable reason instead of inventing steps', async (t) => {
   const helper = new FakeHelper()
-  const badLLM = { ask: async () => { throw new Error('llm timeout after 45000ms') } }
+  helper.state.lines = []
+  const llm = new FakeLLM([{ status: 'blocked', app: '浏览器', message: '请先登录 Autodesk 账号' }])
+  const engine = makeEngine({ helper, llm })
+  t.after(() => engine.dispose())
+  const r = await engine.start({ task: '下载 CAD' })
+  assert.equal(r.ok, true)
+  assert.equal(r.steps.length, 0)
+  assert.equal(engine.status().state, 'finished')
+  assert.equal(engine.status().summary.kind, 'blocked')
+  assert.equal(engine.status().summary.message, '请先登录 Autodesk 账号')
+  assert.equal(helper.lastCaption().why, '请先登录 Autodesk 账号')
+})
+
+test('a screen change can end the guide when the model reports done', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = SCREEN1
+  const llm = new FakeLLM([D1, DONE])
+  const engine = makeEngine({ helper, llm })
+  t.after(() => engine.dispose())
+  await engine.start({ task: '安装 Python' })
+  helper.state.lines = SCREEN2
+  helper.state.diff = 0.08
+  assert.equal(await waitFor(() => thinkCalls(llm).length >= 2), true)
+  helper.state.diff = 0
+  assert.equal(await waitFor(() => engine.status().state === 'finished'), true)
+  assert.equal(engine.status().summary.kind, 'done')
+  assert.equal(helper.lastCaption().title, '完成！这一步你已经学会了')
+  assert.equal(llm.calls.length, 2)
+})
+
+test('start think failure surfaces as a caption and an error result', async (t) => {
+  const helper = new FakeHelper()
+  const badLLM = { calls: [], ask: async () => { throw new Error('llm timeout after 45000ms') } }
   const engine = makeEngine({ helper, llm: badLLM })
   t.after(() => engine.dispose())
   const r = await engine.start({ task: '安装 Python' })
@@ -524,7 +645,7 @@ test('planner failure surfaces as a caption and an error result', async (t) => {
 test('a step change cancels old escalation timers while the new step is grounding', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = SCREEN1
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2), config: { escalateMs: 120, escalate2Ms: 300 } })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS), config: { escalateMs: 120, escalate2Ms: 300 } })
   t.after(() => engine.dispose())
   await engine.start({ task: '安装 Python' })
   await sleep(150)
@@ -548,7 +669,7 @@ test('dispose of an idle engine does not wake a cold helper', () => {
   let calls = 0
   const originalCall = helper.call.bind(helper)
   helper.call = (...args) => { calls += 1; return originalCall(...args) }
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS) })
   engine.dispose()
   assert.equal(calls, 0)
 })
@@ -557,7 +678,7 @@ test('dispose awaits the final hide before a caller stops the helper', async () 
   const helper = new FakeHelper()
   const originalCall = helper.call.bind(helper)
   helper.call = async (cmd, args) => { if (cmd === 'caption-hide') await sleep(25); return originalCall(cmd, args) }
-  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  const engine = makeEngine({ helper, llm: new FakeLLM(DECISIONS) })
   let finished = false
   const pending = engine.dispose().then(() => { finished = true })
   await sleep(5)

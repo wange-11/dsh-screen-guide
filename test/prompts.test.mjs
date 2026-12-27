@@ -1,53 +1,74 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseJsonLoose, normalizePlan, normalizeFallback, buildPlannerPrompt, buildFallbackPrompt, buildVisionRefinePrompt, PLANNER_SYSTEM, FALLBACK_SYSTEM } from '../lib/prompts.js'
+import { parseJsonLoose, normalizeStep, normalizeDecision, normalizeFallback, buildDecisionPrompt, buildFallbackPrompt, buildVisionRefinePrompt, DECISION_SYSTEM, FALLBACK_SYSTEM } from '../lib/prompts.js'
 
 test('parseJsonLoose handles fences, prose and trailing commas', () => {
   assert.deepEqual(parseJsonLoose('{"a":1}'), { a: 1 })
   assert.deepEqual(parseJsonLoose('```json\n{"a":[1,2,]}\n```'), { a: [1, 2] })
-  assert.deepEqual(parseJsonLoose('好的，计划如下：\n{"steps":[]}\n希望有帮助'), { steps: [] })
+  assert.deepEqual(parseJsonLoose('好的，判断如下：\n{"status":"done"}\n希望有帮助'), { status: 'done' })
   assert.equal(parseJsonLoose('not json at all'), null)
   assert.equal(parseJsonLoose(''), null)
 })
 
-test('parseJsonLoose recovers a truncated object', () => {
-  const raw = '{"app":"安装程序","steps":[{"goal":"点下一步","hint":"点右下角下一步","action":"click","anchor":{"text":"下一步","near":""}},{"goal":"完成"'
+test('parseJsonLoose recovers a truncated single-step decision', () => {
+  const raw = '{"status":"step","app":"安装程序","step":{"goal":"点下一步","hint":"点右下角下一步","action":"click","anchor":{"text":"下一步","near":""},"fallback":"右下角的下一步按钮","expect":"出现安装进度","why":"继续安装'
   const parsed = parseJsonLoose(raw)
-  assert.ok(parsed && Array.isArray(parsed.steps))
-  assert.equal(parsed.steps.length, 1)
+  assert.equal(parsed.status, 'step')
+  assert.equal(parsed.step.goal, '点下一步')
+  assert.equal(parsed.step.anchor.text, '下一步')
 })
 
-test('normalizePlan fills defaults and infers actions', () => {
-  const plan = normalizePlan({
-    app: 'Python Setup',
-    done: '看到 Setup was successful',
-    steps: [
-      { goal: '勾选 PATH', hint: '点一下 Add python.exe to PATH', why: '方便命令行直接运行', action: 'click', anchor: { text: 'Add python.exe to PATH', near: 'Customize' } },
-      { hint: '点 Install Now', anchor: 'Install Now' },
-      { hint: '输入确认', typeText: 'yes' },
-      { goal: '按回车继续', keys: ['Enter'] },
-      { goal: '', hint: '' },
-      'garbage',
-    ],
-  }, { maxSteps: 8 })
-  assert.equal(plan.app, 'Python Setup')
-  assert.equal(plan.steps.length, 5)
-  assert.equal(plan.steps[0].action, 'click')
-  assert.equal(plan.steps[0].anchor.text, 'Add python.exe to PATH')
-  assert.equal(plan.steps[0].anchor.near, 'Customize')
-  assert.equal(plan.steps[1].action, 'click')
-  assert.equal(plan.steps[1].anchor.text, 'Install Now')
-  assert.equal(plan.steps[2].action, 'type')
-  assert.equal(plan.steps[2].typeText, 'yes')
-  assert.equal(plan.steps[3].action, 'key')
-  assert.deepEqual(plan.steps[3].keys, ['Enter'])
-  assert.equal(plan.steps[4].goal, '继续下一步')
+test('normalizeStep fills defaults and infers actions without a step list', () => {
+  const first = normalizeStep({ goal: '勾选 PATH', hint: '点一下 Add python.exe to PATH', why: '方便命令行直接运行', action: 'click', anchor: { text: 'Add python.exe to PATH', near: 'Customize' } })
+  assert.equal(first.action, 'click')
+  assert.equal(first.anchor.text, 'Add python.exe to PATH')
+  assert.equal(first.anchor.near, 'Customize')
+  assert.deepEqual(first.keys, [])
+  assert.equal(first.anchor.bbox, null)
+  assert.equal(normalizeStep({ hint: '点 Install Now', anchor: 'Install Now' }).action, 'click')
+  assert.equal(normalizeStep({ hint: '点 Install Now', anchor: 'Install Now' }).anchor.text, 'Install Now')
+  const typed = normalizeStep({ hint: '输入确认', typeText: 'yes' })
+  assert.equal(typed.action, 'type')
+  assert.equal(typed.typeText, 'yes')
+  const hotkey = normalizeStep({ goal: '按回车继续', keys: ['Enter'] })
+  assert.equal(hotkey.action, 'key')
+  assert.deepEqual(hotkey.keys, ['Enter'])
+  assert.equal(hotkey.goal, '按回车继续')
+  const fallback = normalizeStep({ keys: ['Enter'] })
+  assert.equal(fallback.action, 'key')
+  assert.equal(fallback.hint, fallback.goal)
+  assert.equal(normalizeStep({}), null)
+  assert.equal(normalizeStep('garbage'), null)
 })
 
-test('normalizePlan enforces maxSteps', () => {
-  const many = Array.from({ length: 20 }, (_, i) => ({ goal: `g${i}`, hint: `h${i}`, anchor: { text: `b${i}` } }))
-  const plan = normalizePlan({ steps: many }, { maxSteps: 3 })
-  assert.equal(plan.steps.length, 3)
+test('normalizeStep keeps a valid anchor bbox as 0..1000 corners', () => {
+  const s = normalizeStep({ goal: '打开 Edge', hint: '点任务栏图标', action: 'click', anchor: { text: 'Microsoft Edge', bbox: [560, 960, 590, 990] } })
+  assert.deepEqual(s.anchor.bbox, [560, 960, 590, 990])
+  const clamped = normalizeStep({ hint: 'x', anchor: { text: '', bbox: [-100, -100, 500, 500] } })
+  assert.deepEqual(clamped.anchor.bbox, [0, 0, 500, 500])
+  const bad = normalizeStep({ hint: 'x', anchor: { text: '', bbox: [500, 200, 400, 400] } })
+  assert.equal(bad.anchor.bbox, null)
+})
+
+test('normalizeDecision accepts one step, done and blocked — never an upfront plan', () => {
+  const step = normalizeDecision({ status: 'step', app: 'Python Setup', step: { goal: '勾选 PATH', hint: '点一下小方框', action: 'click', anchor: { text: 'Add python.exe to PATH' } } })
+  assert.equal(step.status, 'step')
+  assert.equal(step.app, 'Python Setup')
+  assert.equal(step.step.goal, '勾选 PATH')
+  assert.equal(step.step.anchor.text, 'Add python.exe to PATH')
+  const done = normalizeDecision({ status: 'completed', app: 'Python Setup', message: '看到 Setup was successful' })
+  assert.equal(done.status, 'done')
+  assert.equal(done.message, '看到 Setup was successful')
+  assert.equal(done.step, null)
+  const blocked = normalizeDecision({ status: 'blocked', message: '请先登录账号' })
+  assert.equal(blocked.status, 'blocked')
+  assert.equal(blocked.message, '请先登录账号')
+  assert.equal(normalizeDecision({ done: '已经完成' }).status, 'done')
+  const legacy = normalizeDecision({ goal: '点下一步', hint: '点一下下一步', anchor: '下一步' })
+  assert.equal(legacy.status, 'step')
+  assert.equal(legacy.step.action, 'click')
+  assert.equal(normalizeDecision({ status: 'step' }).status, 'invalid')
+  assert.equal(normalizeDecision({ steps: [{ goal: 'a' }, { goal: 'b' }] }).status, 'invalid')
 })
 
 test('normalizeFallback converts 0..1000 coordinates to frame pixels with offset', () => {
@@ -101,21 +122,30 @@ test('the vision refine prompt explains the zoomed crop and the previous centre'
   assert.ok(!first.includes('上一轮中心换算'))
 })
 
-test('prompts embed the task, foreground window and step fields', () => {
-  const p = buildPlannerPrompt({ task: '安装 Python', app: 'Setup', foreground: { title: 'Python 3.12 Setup', process: 'python-3.12.exe' } })
+test('decision prompts embed the task, foreground window, history and live reason cue', () => {
+  const p = buildDecisionPrompt({ task: '安装 Python', app: 'Setup', foreground: { title: 'Python 3.12 Setup', process: 'python-3.12.exe' }, history: [{ goal: '勾选 PATH', hint: '点一下 Add python.exe to PATH', action: 'click' }], reason: 'screen-change' })
   assert.ok(p.includes('安装 Python'))
   assert.ok(p.includes('python-3.12.exe'))
   assert.ok(p.includes('Python 3.12 Setup'))
-  const withApps = buildPlannerPrompt({ task: '打开 WorkBuddy 领取每日 100 积分', installedApps: ['WorkBuddy', 'WorkBuddy AI'] })
+  assert.ok(p.includes('用户指定的应用：Setup'))
+  assert.ok(p.includes('勾选 PATH：点一下 Add python.exe to PATH'))
+  assert.ok(p.includes('屏幕刚刚发生了变化'))
+  assert.ok(buildDecisionPrompt({ task: 't', reason: 'start' }).includes('这是第一条引导'))
+  assert.ok(buildDecisionPrompt({ task: 't', reason: 'click' }).includes('用户刚点了你上一轮圈出的目标'))
+  assert.ok(buildDecisionPrompt({ task: 't', reason: 'next' }).includes('用户点了「下一步」'))
+  assert.ok(buildDecisionPrompt({ task: 't', reason: 'retry' }).includes('用户点了「重来」'))
+  assert.ok(buildDecisionPrompt({ task: 't', level: 2 }).includes('用户已经在上一轮提示上停了一会儿'))
+  const withApps = buildDecisionPrompt({ task: '打开 WorkBuddy 领取每日 100 积分', installedApps: ['WorkBuddy', 'WorkBuddy AI'] })
   assert.ok(withApps.includes('WorkBuddy、WorkBuddy AI'))
-  assert.ok(withApps.includes('WorkBuddy AI'))
   assert.ok(withApps.includes('不要换成 WorkBuddy AI'))
-  assert.ok(PLANNER_SYSTEM.includes('标题栏'))
-  assert.ok(PLANNER_SYSTEM.includes('开始菜单搜索'))
-  assert.ok(FALLBACK_SYSTEM.includes('标题栏'))
-  assert.ok(PLANNER_SYSTEM.includes('纯数字'))
-  assert.ok(FALLBACK_SYSTEM.includes('电池百分比'))
   assert.ok(withApps.includes('不代表图标此刻出现在截图里'))
+  assert.ok(DECISION_SYSTEM.includes('标题栏'))
+  assert.ok(DECISION_SYSTEM.includes('开始菜单'))
+  assert.ok(DECISION_SYSTEM.includes('纯数字'))
+  assert.ok(DECISION_SYSTEM.includes('不输出 steps 数组'))
+  assert.ok(DECISION_SYSTEM.includes('不要提前规划整个流程'))
+  assert.ok(FALLBACK_SYSTEM.includes('标题栏'))
+  assert.ok(FALLBACK_SYSTEM.includes('电池百分比'))
   const f = buildFallbackPrompt({ step: { goal: '点下一步', hint: '点右下角', action: 'click', anchor: { text: 'Next', near: 'Back' }, fallback: '右下角蓝色按钮' }, level: 2 })
   assert.ok(f.includes('Next'))
   assert.ok(f.includes('右下角蓝色按钮'))

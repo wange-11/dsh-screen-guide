@@ -21,11 +21,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const events = []
 const log = { event: (ev, data = {}) => { events.push({ ev, ...data }); if (process.env.SSG_VERBOSE) console.log('  [log]', ev, JSON.stringify(data)) } }
 
-// The plan is built from live OCR text on this machine, so the demo always
+// The canned one-step decisions are built from live OCR text on this machine, so the demo always
 // anchors to labels that really exist on the current screen.
 const { findAnchor, normalizeText } = await import('../lib/text.js')
 
-function buildPlanFromOcr(lines) {
+function buildAnchorsFromOcr(lines) {
   const picked = []
   const seen = new Set()
   for (const l of lines) {
@@ -60,19 +60,36 @@ function buildPlanFromOcr(lines) {
   return chosen
 }
 
-let PLAN = { app: '', done: '', steps: [] }
-
+// A canned one-step decision source: each think call sees how many suggestions
+// have already been shown and answers with exactly one step, never a plan.
+let nextAnchor = 0
+let lastAnchor = null
 const llm = {
   async ask(opts) {
-    if (opts.tag === 'plan') return { text: JSON.stringify(PLAN), ms: 5 }
-    return { text: JSON.stringify({ found: false }), ms: 5 }
+    if (opts.tag !== 'think') return { text: JSON.stringify({ found: false }), ms: 5 }
+    const retry = String(opts.prompt || '').includes('用户点了「重来」')
+    const a = retry ? lastAnchor : anchors[nextAnchor]
+    if (!a) return { text: JSON.stringify({ status: 'done', app: '当前桌面', message: '演示结束：三个目标都看过了' }), ms: 5 }
+    if (!retry) nextAnchor += 1
+    lastAnchor = a
+    return { text: JSON.stringify({
+      status: 'step', app: '当前桌面',
+      step: {
+        goal: '找到「' + a.text.slice(0, 12) + '」',
+        hint: '找到并点击「' + a.text.slice(0, 16) + '」',
+        why: '这是演示选出的一个可见目标',
+        action: 'click', expect: '界面进入对应内容',
+        anchor: { text: a.text, near: '' },
+        fallback: '屏幕坐标约 (' + a.x + ', ' + a.y + ') 的位置',
+      },
+    }), ms: 5 }
   },
 }
 
 const config = normalizeConfig({ watchIntervalMs: 140, settleMs: 120, suppressMs: 260, escalateMs: 20000, escalate2Ms: 40000 })
 const helper = new HelperClient({ helperPath: HELPER_PATH, log })
 
-// 0) read the screen once to pick real anchors for the canned plan
+// 0) read the screen once to pick real anchors for the canned one-step decisions
 const boot = await helper.call('init', { config: { dataDir: process.env.SSG_DATA_DIR || undefined, pauseHotkey: config.pauseHotkey, accent: config.accent, ringRadius: config.ringRadius } }, 20000)
 const f0 = await helper.call('capture-frame', { jpeg: true, maxWidth: 1280, quality: 72 }, 15000)
 const o0 = await helper.call('ocr', { path: f0.path, width: f0.width, height: f0.height }, 20000)
@@ -81,25 +98,12 @@ if (!o0.ok) throw new Error('OCR unavailable: ' + o0.error)
 // output fluctuates, so only keep labels that match twice in a row.
 const f1 = await helper.call('capture-frame', {}, 15000)
 const o1 = await helper.call('ocr', { path: f1.path, width: f1.width, height: f1.height }, 20000)
-const first = buildPlanFromOcr(o0.lines || [])
-const second = buildPlanFromOcr(o1.lines || [])
+const first = buildAnchorsFromOcr(o0.lines || [])
+const second = buildAnchorsFromOcr(o1.lines || [])
 const secondNorms = new Set(second.map((a) => normalizeText(a.text)))
 const anchors = first.filter((a) => secondNorms.has(normalizeText(a.text)))
 if (anchors.length < 2) throw new Error('not enough stable OCR anchors on screen: ' + anchors.length)
-PLAN = {
-  app: '当前桌面',
-  done: '三个目标都找到了',
-  steps: anchors.map((a, i) => ({
-    goal: `找到「${a.text.slice(0, 12)}」`,
-    hint: `找到并点击「${a.text.slice(0, 16)}」`,
-    why: `这是第 ${i + 1} 个练习目标`,
-    action: 'click',
-    expect: '界面进入对应内容',
-    anchor: { text: a.text, near: '' },
-    fallback: `屏幕坐标约 (${a.x}, ${a.y}) 的位置`,
-  })),
-}
-console.log('plan anchors:', anchors.map((a) => `${a.text}@${a.x},${a.y}`).join(' | '), '| boot OCR', o0.ms + 'ms')
+console.log('demo anchors:', anchors.map((a) => `${a.text}@${a.x},${a.y}`).join(' | '), '| boot OCR', o0.ms + 'ms')
 
 const engine = new GuideEngine({ ctx: {}, config, log, helper, llm })
 
@@ -112,7 +116,7 @@ async function shot(name) {
 try {
   console.log('--- start ---')
   const r = await engine.start({ task: '演示：跟着圆圈找到桌面上的三个图标' })
-  console.log('start:', JSON.stringify({ ok: r.ok, grounded: r.grounded, steps: r.steps && r.steps.length, planMs: r.planMs, latency: r.latency, error: r.error }))
+  console.log('start:', JSON.stringify({ ok: r.ok, grounded: r.grounded, steps: r.steps && r.steps.length, thinkMs: r.thinkMs, thinkCount: r.thinkCount, latency: r.latency, error: r.error }))
   if (!r.ok) throw new Error(r.error)
   await sleep(250)
   await shot('demo-step1.jpg')
@@ -136,7 +140,7 @@ try {
 
   console.log('--- status ---')
   const st = engine.status()
-  console.log(JSON.stringify({ state: st.state, stepIndex: st.stepIndex, total: st.totalSteps, latency: { count: st.latency.count, p50Ms: st.latency.p50Ms, p90Ms: st.latency.p90Ms, transitions: st.latency.transitions } }, null, 1))
+  console.log(JSON.stringify({ state: st.state, stepIndex: st.stepIndex, stepsOffered: st.stepsOffered, thinkCount: st.thinkCount, latency: { count: st.latency.count, p50Ms: st.latency.p50Ms, p90Ms: st.latency.p90Ms, transitions: st.latency.transitions } }, null, 1))
 
   console.log('--- tool output sample ---')
   const tools = createToolDefinitions({ engine, config, log, checkOcr: async () => ({ ok: true }), installOcr: async () => ({ ok: true }) })

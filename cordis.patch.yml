@@ -17,17 +17,17 @@
         provider: ""
         model: ""
         reasoningEffort: low
+        # 每次下一步决策的超时（毫秒，5000–180000）
+        thinkTimeoutMs: 45000
         # 界面切换检测与响应
         watchIntervalMs: 140
         changeThreshold: 0.006
-        advanceThreshold: 0.035
         settleMs: 120
         # 分层提示：6 秒没进展升级为更具体的提示，14 秒给出完整步骤说明
         escalateMs: 6000
         escalate2Ms: 14000
         # 全局暂停/继续热键
         pauseHotkey: Ctrl+Alt+P
-        autoAdvance: true
         fallbackToVision: true
         # 外观
         accent: "#ff5a1f"

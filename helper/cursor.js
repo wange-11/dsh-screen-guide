@@ -105,6 +105,9 @@ export class GuideCursor {
   }
 
   _init(R) {
+    // A new target size replaces the window and canvas. Stop the old animation
+    // interval first so it cannot keep ticking alongside the new one.
+    if (this.timer) clearInterval(this.timer)
     if (this.win) { try { this.win.destroy() } catch { /* ignore */ } }
     const S = this.scale
     this.R = R

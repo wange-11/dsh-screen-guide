@@ -148,7 +148,7 @@ koffi FFI to `user32.dll`, `gdi32.dll`, `kernel32.dll`; structs `POINT`, `SIZE`,
 
 The anchor's bounding box drives the ring size: `cursorRadiusFor` takes the logical half-diagonal (box divided by the helper DPI scale) plus a gap of 8–16 logical px (10% of the longer side, clamped), multiplies by `ringRadius` / 44, and clamps to 24–96 logical px. OCR words and refined vision boxes have a `rect`; point-only anchors (or invalid geometry) keep `ringRadius`. `init` returns the helper `scale` once, and `status().current.cursorRadius` reports the logical radius on screen. The arrow glyph stays at a fixed size.
 
-Window size follows the fitted radius: 304×304 px at logical radius 44 on 150% DPI, up to 558×558 at the 96 cap (208×208 at the 24 floor). Precomputed once per radius: per-pixel distance array, the active annulus pixel list, the polar-angle array for the conic band, and arrow masks (fill coverage by 2×2 supersampling, outline band from the polygon SDF, soft shadow from the shifted SDF). Each frame (33 ms timer):
+Window size follows the fitted radius: 304×304 px at logical radius 44 on 150% DPI, up to 558×558 at the 96 cap (208×208 at the 24 floor). A radius change rebuilds the window and canvas; `_init` clears the old 33 ms interval before it destroys the previous window, so only one animation loop stays alive. Precomputed once per radius: per-pixel distance array, the active annulus pixel list, the polar-angle array for the conic band, and arrow masks (fill coverage by 2×2 supersampling, outline band from the polygon SDF, soft shadow from the shifted SDF). Each frame (33 ms timer):
 
 - hue = base + elapsed/5600·360; `hslToRgb` gives the frame colour;
 - ring: breathing radius, soft halo, two staggered expanding ripples (hue-shifted), inner tint + centre glow, then an **aurora** main ring — a conic hue band (720-entry HSL LUT, 95° hue spread around the circle) with a rotating white glint and white outer/inner keylines;
@@ -206,4 +206,4 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `helper/ocr-client.js` / `helper/ocr-worker.py` | OCR |
 | `client/pill.js` | DSH UI status pill |
 | `scripts/*` | setup, smoke tests, demo, syntax check |
-| `test/*` | 66 unit tests |
+| `test/*` | 67 unit tests |

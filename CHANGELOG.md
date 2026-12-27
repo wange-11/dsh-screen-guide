@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.7 — 2026-12-27
+
+### Fixed
+- **Changing the cursor radius no longer leaks animation timers.** The adaptive
+  ring rebuilds its layered window and canvas for each new target size, but
+  `_init` dropped the old 33 ms interval without clearing it. A leaked interval
+  kept ticking and rendering the new window beside the fresh one on every
+  radius change. `_init` now stops the previous interval first, so the cursor
+  always has exactly one animation loop. 67 tests total.
+
 ## 0.2.6 — 2026-12-27
 
 ### Changed
@@ -9,7 +19,7 @@
   through the helper DPI scale. A large button gets a wide ring and a small
   taskbar icon gets a tight one. Point-only anchors (no bbox) keep
   `ringRadius`; the fitted radius is clamped to 24–96 logical px so the
-  largest targets stay fast. The arrow keeps a fixed size. 66 tests total.
+  largest targets stay fast. The arrow keeps a fixed size. 67 tests total.
 
 ## 0.2.5 — 2026-12-27
 
@@ -21,7 +31,7 @@
   click, before the user could type. Click verification now runs only when
   `step.action === 'click'` (checked both when arming and when the timer
   fires); type / key / scroll / wait / read steps advance only from an actual
-  interface change or menu 下一步. 66 tests total.
+  interface change or menu 下一步. 67 tests total.
 
 ## 0.2.4 — 2026-12-27
 
@@ -45,7 +55,7 @@
   the guide; 继续引导 restores the step and its hint timer. Escalation timers
   stop while the question is shown, and clicks elsewhere are ignored. The
   pause card's 停止 and the programmatic `screen_guide_control(stop)` remain
-  immediate. 66 tests total.
+  immediate. 67 tests total.
 
 ## 0.2.3 — 2026-12-27
 
@@ -58,7 +68,7 @@
   stayed on step 1 and escalated to hint level 3 because every tick was filtered
   out before OCR. The default and sample config now use `0.006`; a regression
   test covers the noise floor and a `0.012` change that reaches the next
-  readable anchor via OCR. 66 tests total.
+  readable anchor via OCR. 67 tests total.
 
 ## 0.2.2 — 2026-12-27
 

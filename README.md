@@ -174,7 +174,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 ## Development
 
 ```bash
-npm test                        # 66 unit tests (node --test)
+npm test                        # 67 unit tests (node --test)
 npm run check                   # syntax + manifest file check
 node scripts/smoke-helper.mjs   # helper end-to-end: capture / OCR / cursor / caption
 node scripts/dev-demo.mjs       # real-screen dry run (live OCR anchors, no API key needed)

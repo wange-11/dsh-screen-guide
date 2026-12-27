@@ -210,14 +210,14 @@ dsh-screen-guide/
 │   ├── ocr-client.js / ocr-worker.py
 ├── client/pill.js          DSH 界面右下角状态胶囊
 ├── scripts/                setup-ocr、smoke-*、dev-demo、check-syntax
-├── test/                   66 个单元测试
+├── test/                   67 个单元测试
 └── docs/                   ARCHITECTURE.md、LATENCY.md
 ```
 
 ## 开发与验证
 
 ```bash
-npm test                    # 66 个单元测试（node --test）
+npm test                    # 67 个单元测试（node --test）
 npm run check               # 语法 + 清单文件完整性
 node scripts/smoke-helper.mjs   # 助手进程全链路：截图/OCR/光标/小窗
 node scripts/dev-demo.mjs       # 真屏演示（用实时 OCR 文本构造步骤，不需要 API Key）

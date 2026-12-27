@@ -187,6 +187,23 @@ export function readWideString(ptr, maxChars = 1024) {
   return String.fromCharCode.apply(null, units.slice(0, end))
 }
 
+// Electron's Node runtime rejects napi_create_external_arraybuffer (koffi.view),
+// so copy through kernel32.RtlMoveMemory instead: Buffer/Uint8Array arguments
+// are accepted directly as native pointers by koffi.
+const RtlMoveMemory = kernel32.func('void __stdcall RtlMoveMemory(void *Destination, void *Source, size_t Length)')
+
+/** Copy `length` bytes out of native memory into a fresh Buffer. */
+export function readBytes(ptr, length) {
+  const out = Buffer.allocUnsafe(length)
+  RtlMoveMemory(out, ptr, length)
+  return out
+}
+
+/** Copy a Buffer/Uint8Array into native memory at `ptr`. */
+export function writeBytes(ptr, bytes) {
+  RtlMoveMemory(ptr, bytes, bytes.byteLength)
+}
+
 let _dpiReady = false
 /** Per-monitor-v2 DPI awareness: call once before any metrics/capture/window call. */
 export function initDpi() {

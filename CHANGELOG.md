@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1 — 2026-12-27
+
+### Fixed
+- **Screen capture on DSH Desktop/Electron.** Electron's Node runtime rejects
+  external ArrayBuffers from `koffi.view()` (`This runtime does not support external
+  buffers`), which surfaced from `screen_guide_start` as `Buffer.from(undefined)`.
+  `helper/win32.js` now adds `readBytes()`/`writeBytes()` using a copying
+  `kernel32.RtlMoveMemory` call; `capture.js`, `render.js` and `windows.js` use
+  them for thumbnails, full frames, text masks and layered-window presents.
+- Added `test/win32-bytes.test.mjs` (native-memory round-trip and copy semantics)
+  — 41 tests total.
+
 ## 0.2.0 — 2026-12-27
 
 Visual polish for the cursor and caption window, plus safer scripts.

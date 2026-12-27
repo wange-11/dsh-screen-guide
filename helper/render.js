@@ -6,6 +6,7 @@
 import {
   CreateCompatibleDC, DeleteDC, CreateDIBSection, SelectObject, DeleteObject,
   CreateFontW, SetTextColor, SetBkColor, SetBkMode, DrawTextW, GdiFlush, koffi,
+  readBytes, writeBytes,
 } from './win32.js'
 
 const DT = {
@@ -225,9 +226,10 @@ export class TextRasterizer {
     if (w > this.maxW || h > this.maxH) throw new Error(`text too large to rasterize (${w}x${h})`)
 
     // Clear the region we are about to draw into.
-    const view = new Uint8Array(koffi.view(this.bits, this.maxW * this.maxH * 4))
     const rowBytes = w * 4
+    let view = readBytes(this.bits, this.maxW * this.maxH * 4)
     for (let y = 0; y < h; y++) view.fill(0, y * this.maxW * 4, y * this.maxW * 4 + rowBytes)
+    writeBytes(this.bits, view)
     GdiFlush()
 
     const font = this._font({ size, weight, family })
@@ -237,6 +239,8 @@ export class TextRasterizer {
     DrawTextW(this.dc, text, -1, rect, flags)
     GdiFlush()
 
+    // Re-read after GDI has drawn (readBytes is a copy, not a live view).
+    view = readBytes(this.bits, this.maxW * this.maxH * 4)
     const mask = new Uint8Array(w * h)
     for (let y = 0; y < h; y++) {
       const src = y * this.maxW * 4

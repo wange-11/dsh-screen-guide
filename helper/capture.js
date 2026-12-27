@@ -7,6 +7,7 @@ import {
   koffi, GetDC, ReleaseDC, GetSystemMetrics, SM, ROP, DIB_RGB_COLORS, BI_RGB,
   CreateCompatibleDC, DeleteDC, CreateDIBSection, SelectObject, DeleteObject,
   BitBlt, StretchBlt, SetStretchBltMode, GdiFlush, initDpi,
+  readBytes,
 } from './win32.js'
 
 const THUMB_W = 40
@@ -86,7 +87,7 @@ export class ScreenCapturer {
     this._grab()
     StretchBlt(this.thumbDc, 0, 0, THUMB_W, THUMB_H, this.memDc, 0, 0, this.vw, this.vh, ROP.SRCCOPY)
     GdiFlush()
-    const view = new Uint8Array(koffi.view(this.thumb.bits, THUMB_W * THUMB_H * 4))
+    const view = readBytes(this.thumb.bits, THUMB_W * THUMB_H * 4)
     const luma = new Float32Array(THUMB_W * THUMB_H)
     for (let i = 0, p = 0; i < luma.length; i++, p += 4) {
       // BGRA -> luminance
@@ -106,8 +107,7 @@ export class ScreenCapturer {
   /** Copy the last grabbed frame out of the DIB as a BGRA Buffer. */
   copyFrame() {
     const bytes = this.vw * this.vh * 4
-    const src = new Uint8Array(koffi.view(this.full.bits, bytes))
-    return { width: this.vw, height: this.vh, x: this.vx, y: this.vy, bgra: Buffer.from(src) }
+    return { width: this.vw, height: this.vh, x: this.vx, y: this.vy, bgra: readBytes(this.full.bits, bytes) }
   }
 
   /** Capture + copy in one call. */

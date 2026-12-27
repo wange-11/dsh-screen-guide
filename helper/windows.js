@@ -7,6 +7,7 @@ import {
   CreateWindowExW, DestroyWindow, ShowWindow, UpdateLayeredWindow, DefWindowProcW,
   PeekMessageW, TranslateMessage, DispatchMessageW, CreateCompatibleDC, DeleteDC,
   SelectObject, DeleteObject, GdiFlush, initDpi,
+  writeBytes,
 } from './win32.js'
 import { createDib } from './capture.js'
 
@@ -83,8 +84,8 @@ export class LayeredWindow {
   /** Push a canvas (premultiplied BGRA) to the screen at (x, y) in virtual-screen coords. */
   present(x, y, canvas) {
     if (canvas) {
-      const view = new Uint8Array(koffi.view(this.dib.bits, this.width * this.height * 4))
-      view.set(canvas.data)
+      if (canvas.data.byteLength !== this.width * this.height * 4) throw new Error('layered window canvas size mismatch')
+      writeBytes(this.dib.bits, canvas.data)
       GdiFlush()
     }
     const ok = UpdateLayeredWindow(

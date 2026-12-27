@@ -6,6 +6,7 @@ test('normalizeConfig returns defaults for empty input', () => {
   const c = normalizeConfig()
   assert.equal(c.accent, DEFAULT_CONFIG.accent)
   assert.equal(c.ringRadius, 44)
+  assert.equal(c.changeThreshold, 0.006)
   assert.equal(c.pauseHotkey, 'Ctrl+Alt+P')
   assert.equal(c.ocr.enabled, true)
   assert.ok(Array.isArray(c.sensitivePatterns) && c.sensitivePatterns.includes('密码'))

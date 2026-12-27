@@ -73,12 +73,51 @@ test('findAnchor finds a button by its exact text', () => {
   assert.equal(m.y, 732)
 })
 
+test('findAnchor rejects a word that only appears inside a sentence', () => {
+  const sentence = line('我 在 workbuddy 上 开 发 了 一 个 插 件', 782, 238, 324, 23, [
+    { text: '我', x: 782, y: 239, w: 21, h: 18 },
+    { text: '在', x: 803, y: 238, w: 21, h: 20 },
+    { text: 'workbuddy', x: 827, y: 240, w: 108, h: 21 },
+    { text: '上', x: 937, y: 239, w: 21, h: 18 },
+    { text: '开', x: 959, y: 240, w: 20, h: 18 },
+    { text: '发', x: 980, y: 239, w: 20, h: 19 },
+    { text: '了', x: 1001, y: 240, w: 19, h: 17 },
+    { text: '一', x: 1021, y: 248, w: 21, h: 1 },
+    { text: '个', x: 1043, y: 239, w: 20, h: 19 },
+    { text: '插', x: 1064, y: 238, w: 20, h: 20 },
+    { text: '件', x: 1085, y: 239, w: 21, h: 19 },
+  ])
+  assert.equal(findAnchor({ text: 'WorkBuddy' }, [sentence], { threshold: 0.6 }), null)
+  const button = line('WorkBuddy', 400, 900, 108, 24, [{ text: 'WorkBuddy', x: 400, y: 900, w: 108, h: 24 }])
+  const m = findAnchor({ text: 'WorkBuddy' }, [sentence, button], { threshold: 0.6 })
+  assert.ok(m)
+  assert.equal(m.score, 1)
+  assert.equal(m.x, 454)
+  assert.equal(m.y, 912)
+})
+
 test('findAnchor survives an OCR misread (lnstall -> Install)', () => {
   const m = findAnchor({ text: 'Install Now' }, setupScreen, { threshold: 0.6 })
   assert.ok(m, 'expected fuzzy match')
   assert.ok(m.score >= 0.6 && m.score < 1)
   assert.equal(m.x, 1580)
   assert.equal(m.y, 1120)
+})
+
+test('findAnchor ignores a numeric anchor that is only part of a status readout', () => {
+  const battery = line('也 》 96 ％', 2345, 1552, 69, 20, [
+    { text: '也', x: 2345, y: 1552, w: 27, h: 20 },
+    { text: '》', x: 2372, y: 1559, w: 3, h: 10 },
+    { text: '96', x: 2381, y: 1557, w: 18, h: 13 },
+    { text: '％', x: 2400, y: 1557, w: 14, h: 13 },
+  ])
+  assert.equal(findAnchor({ text: '96' }, [battery], { threshold: 0.6 }), null)
+  const balance = line('96', 500, 1400, 30, 18, [{ text: '96', x: 500, y: 1400, w: 30, h: 18 }])
+  const m = findAnchor({ text: '96' }, [battery, balance], { threshold: 0.6 })
+  assert.ok(m)
+  assert.equal(m.score, 1)
+  assert.equal(m.x, 515)
+  assert.equal(m.y, 1409)
 })
 
 test('findAnchor matches spaced CJK OCR output against a natural anchor', () => {

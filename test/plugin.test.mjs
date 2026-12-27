@@ -21,11 +21,15 @@ function mockCtx() {
       }
     },
   }
+  const exact = new Map()
   const webServer = {
-    register({ kind, path: p, handler }) {
-      assert.equal(kind, 'exact')
-      routes.set(p, handler)
-      return () => routes.delete(p)
+    exact,
+    register(route) {
+      assert.equal(route.kind, 'exact')
+      if (exact.has(route.path)) throw new Error(`webserver: duplicate exact route "${route.path}"`)
+      exact.set(route.path, route)
+      routes.set(route.path, route.handler)
+      return () => { exact.delete(route.path); routes.delete(route.path) }
     },
   }
   const ctx = {
@@ -41,6 +45,11 @@ function mockCtx() {
     },
     on(ev, fn) {
       ;(listeners[ev] = listeners[ev] || []).push(fn)
+      return () => {
+        const list = listeners[ev] || []
+        const i = list.indexOf(fn)
+        if (i >= 0) list.splice(i, 1)
+      }
     },
     inject(names, cb) {
       if (names.includes('webServer')) cb(ctx)
@@ -188,5 +197,32 @@ test('cleanup unregisters tools and routes', async (t) => {
   assert.ok(ctx.routes.size >= 5)
   cleanup()
   assert.equal(ctx.registeredTools.length, 0)
+  assert.equal(ctx.routes.size, 0)
+})
+
+test('re-applying the plugin retires the previous instance without a dispose hook', (t) => {
+  const ctx = mockCtx()
+  apply(ctx, {})
+  assert.equal(ctx.registeredTools.length, 4)
+  const cleanup2 = apply(ctx, {})
+  t.after(() => { try { cleanup2() } catch { /* ignore */ } })
+  assert.equal(ctx.registeredTools.length, 4)
+  assert.equal(ctx.routes.size, 5)
+  assert.equal(ctx.listeners['webserver/index-inject'].length, 1)
+  cleanup2()
+  assert.equal(ctx.registeredTools.length, 0)
+  assert.equal(ctx.routes.size, 0)
+})
+
+test('a stale duplicate route left by a skipped dispose is replaced', (t) => {
+  const ctx = mockCtx()
+  const stale = { kind: 'exact', path: '/dsh-screen-guide/status', handler: async () => {} }
+  ctx.webServer.exact.set(stale.path, stale)
+  ctx.routes.set(stale.path, stale.handler)
+  const cleanup = apply(ctx, {})
+  t.after(() => { try { cleanup() } catch { /* ignore */ } })
+  assert.notEqual(ctx.routes.get('/dsh-screen-guide/status'), stale.handler)
+  assert.equal(ctx.routes.size, 5)
+  cleanup()
   assert.equal(ctx.routes.size, 0)
 })

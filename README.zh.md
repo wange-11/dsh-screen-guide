@@ -117,11 +117,12 @@
 | `reasoningEffort` | `low` | 规划/兜底调用强度，`low` 延迟最低 |
 | `planMaxSteps` | `8` | 步骤上限 |
 | `watchIntervalMs` | `140` | 变化检测轮询间隔 |
-| `changeThreshold` | `0.02` | 判定「界面变了」的亮度差分阈值 |
+| `changeThreshold` | `0.006` | 判定「界面变了」的亮度差分阈值 |
 | `advanceThreshold` | `0.035` | 足以单独判定「这一步做完了」的较大变化阈值 |
 | `settleMs` / `retrySettleMs` | `120` / `220` | 变化后等待动画稳定的时间 / 首次没找到时的重试间隔 |
 | `suppressMs` | `320` | 自身光标/小窗更新后忽略变化检测的窗口 |
 | `idleSkipMs` | `2500` | 用户多久没碰键鼠后跳过截屏（省 CPU） |
+| `idleProbeMs` | `1500` | 空闲时也每隔这么久真正检查一次屏幕（发现无输入的变化） |
 | `escalateMs` / `escalate2Ms` | `6000` / `14000` | 三级提示升级时间 |
 | `pauseHotkey` | `Ctrl+Alt+P` | 全局暂停/继续热键 |
 | `autoAdvance` | `true` | 画面变化自动推进 |
@@ -165,9 +166,9 @@
 ### 为什么能进 1 秒
 
 1. **视觉模型只在两处出现**：开始时的步骤规划、锚点没命中时的兜底。界面切换不经过模型。
-2. **本地锚点匹配**：规划时让模型把每步目标写成「屏幕上真实可见的文字锚点」；变化后用 OCR 文本做归一化 + 包含关系 + 双字 Dice 模糊匹配（抗中文空格、标点、单字误读），1–3 ms 出坐标。
+2. **本地锚点匹配**：规划时让模型把每步目标写成「屏幕上真实可见的文字锚点」；变化后用 OCR 文本做归一化 + 包含关系 + 双字 Dice 模糊匹配（抗中文空格、标点、单字误读），1–3 ms 出坐标。只占 OCR 长句一小部分的候选会按覆盖率降权，聊天标题里的词不会误当可点击控件。
 3. **两段 OCR**：先前台窗口裁剪（约 130 ms），找不到才全屏（约 330 ms）。
-4. **空闲跳过**：`GetLastInputInfo` 发现用户 2.5 秒没碰键鼠就直接不截屏；有输入才做 30 ms 的差分。
+4. **空闲跳过 + 心跳检查**：`GetLastInputInfo` 发现用户 2.5 秒没碰键鼠后跳过大多数截屏，但每隔 `idleProbeMs`（1.5 秒）仍做一次真正的差分，程序自己打开的窗口也能发现。
 5. **自身绘制不误判**：每次画光标/小窗后把当前画面设为差分基线，并短暂忽略变化检测。
 6. **预计算**：光标逐像素距离场、环身角度表与箭头 SDF 掩码只在启动时算一次，每帧只做查表 + 少量乘加（p50 2.6 ms）；小窗按内容缓存整帧，柔和阴影按几何缓存。
 7. **提前预热**：helper 启动即拉起 OCR 子进程，避免第一次 OCR 的冷启动。
@@ -206,14 +207,14 @@ dsh-screen-guide/
 │   ├── ocr-client.js / ocr-worker.py
 ├── client/pill.js          DSH 界面右下角状态胶囊
 ├── scripts/                setup-ocr、smoke-*、dev-demo、check-syntax
-├── test/                   41 个单元测试
+├── test/                   55 个单元测试
 └── docs/                   ARCHITECTURE.md、LATENCY.md
 ```
 
 ## 开发与验证
 
 ```bash
-npm test                    # 41 个单元测试（node --test）
+npm test                    # 55 个单元测试（node --test）
 npm run check               # 语法 + 清单文件完整性
 node scripts/smoke-helper.mjs   # 助手进程全链路：截图/OCR/光标/小窗
 node scripts/dev-demo.mjs       # 真屏演示（用实时 OCR 文本构造步骤，不需要 API Key）

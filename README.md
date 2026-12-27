@@ -111,11 +111,12 @@ Edit the `config:` block of `dsh-screen-guide` in `cordis.patch.yml` (all keys o
 | `reasoningEffort` | `low` | Planner/fallback effort; `low` is fastest |
 | `planMaxSteps` | `8` | Max steps per plan |
 | `watchIntervalMs` | `140` | Change-detection poll interval |
-| `changeThreshold` | `0.02` | Luminance delta that counts as "interface changed" |
+| `changeThreshold` | `0.006` | Luminance delta that counts as "interface changed" |
 | `advanceThreshold` | `0.035` | Bigger delta that alone can mark a step done |
 | `settleMs` / `retrySettleMs` | `120` / `220` | Settle wait after change / retry gap when nothing was found |
 | `suppressMs` | `320` | Ignore change detection right after our own overlay updates |
 | `idleSkipMs` | `2500` | Skip screen reads while the user has been idle this long |
+| `idleProbeMs` | `1500` | While idle, still re-check the screen this often (catches input-free changes) |
 | `escalateMs` / `escalate2Ms` | `6000` / `14000` | Hint escalation times |
 | `pauseHotkey` | `Ctrl+Alt+P` | Global pause/resume hotkey |
 | `autoAdvance` | `true` | Advance on interface change |
@@ -157,7 +158,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 1. **The vision model runs at most twice per task** — once to plan, once as fallback. Never on a transition.
 2. **Local anchor matching** — the planner writes each step's target as text visible on screen; after a change, OCR text is normalised and matched by containment + bigram Dice (tolerates spaced CJK, punctuation, single-char misreads) in 1–3 ms.
 3. **Two-stage OCR** — foreground window crop first (~130 ms), full screen only if needed (~330 ms).
-4. **Idle skip** — `GetLastInputInfo`; no input for 2.5 s → no screen read at all. With input → one 30 ms diff.
+4. **Idle skip with a heartbeat** — `GetLastInputInfo`; no input for 2.5 s → skip most screen reads, but still run one real diff every `idleProbeMs` (1.5 s), so an app that opens on its own is noticed.
 5. **Own overlay never trips the detector** — after drawing, the current screen becomes the diff baseline and changes are briefly suppressed.
 6. **Precomputation** — cursor distance field, conic-angle table and arrow SDF masks are computed once (2.6 ms/frame p50); caption frames are cached per content and the soft shadow is cached per geometry.
 7. **Warm-up** — the helper spawns the OCR worker on init, so the first OCR is not delayed by a cold start.
@@ -172,7 +173,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 ## Development
 
 ```bash
-npm test                        # 41 unit tests (node --test)
+npm test                        # 55 unit tests (node --test)
 npm run check                   # syntax + manifest file check
 node scripts/smoke-helper.mjs   # helper end-to-end: capture / OCR / cursor / caption
 node scripts/dev-demo.mjs       # real-screen dry run (live OCR anchors, no API key needed)

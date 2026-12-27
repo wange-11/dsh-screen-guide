@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.2.3 — 2026-12-27
+
+### Fixed
+- **A small popup could look like “no screen change”.** Watch ticks only enter
+  `_handleChange()` when the 40×24 luminance-fingerprint delta reaches
+  `changeThreshold`. The old default `0.02` was larger than the measured
+  WorkBuddy account-menu delta (`0.011–0.016`), while the idle noise floor is
+  only `0.0002–0.0004`. After the guided avatar click opened the menu, the guide
+  stayed on step 1 and escalated to hint level 3 because every tick was filtered
+  out before OCR. The default and sample config now use `0.006`; a regression
+  test covers the noise floor and a `0.012` change that reaches the next
+  readable anchor via OCR. 55 tests total.
+
+## 0.2.2 — 2026-12-27
+
+### Fixed
+- **A numeric OCR anchor could point at the battery percentage.** For “click the
+  96 next to the avatar at bottom-left”, the planner set `anchor.text: "96"` and
+  `findAnchor()` matched the taskbar OCR line `也 》 96 ％` (score 0.73) instead
+  of the balance. Numeric-only anchors (1–4 digits) are now accepted only when
+  they are the whole OCR line; otherwise the vision fallback looks at the
+  screenshot using the step's position description. The planner is told to leave
+  numeric-only anchor.text empty and describe the location in `fallback`; the
+  fallback prompt says not to pick the battery percentage. A regression test
+  uses the exact taskbar OCR line.
+- **The idle fast-path could ignore an input-free screen change forever.**
+  Once the user had been idle for 2.5 s, `capture-diff` returned `changed:0`
+  without reading the screen. After WorkBuddy opened from another process the
+  guide stayed on step 1 and never noticed the new window. The engine now runs
+  one unskipped diff every `idleProbeMs` (default 1500 ms) while keeping the
+  cheap idle skip for other ticks; config normalization and a timing regression
+  test cover this. Added `idleProbeMs` to both README config tables and the
+  latency tuning notes — 54 tests total.
+- **A word in the chat title became a fake anchor.** OCR matched `WorkBuddy`
+  inside the DSH conversation title as an exact one-word window (score 1) even
+  though no shortcut was visible. The planner/locator prompts now forbid
+  title/chat/prose text as anchors and plan the Win-search path when no icon is
+  confirmed. `findAnchor()` weights candidates that cover less than 85% of
+  their OCR line by `0.2 + 0.8 × coverage`, so a sentence word loses to a real
+  label; a regression test covers the WorkBuddy title.
+- **The planner could be cut off at max-tokens.** A live 4-step WorkBuddy plan
+  with 5,086 reasoning characters hit the 1,800-token cap, stopped after
+  "找到积分入口" and lacked the actual claim step. The planner now gets 3,600
+  tokens and the engine test asserts it has room for eight detailed steps plus
+  reasoning.
+- **Vision fallback coordinates were in the preview's pixel space.** A `0..1000`
+  result was multiplied by the 1280×800 JPEG size instead of the 2560×1600
+  physical frame, so the ring and arrow pointed at half the intended location
+  (and looked quarter-scale in the preview). `normalizeFallback()` now receives
+  `frame.width` / `frame.height` plus the virtual-desktop offset.
+  The locator now also returns a tight optional bounding box; a valid `bbox`
+  centre is used (less point-placement bias), with x/y as the fallback.
+- **Stale escalation timers jumped new steps to hint level 3.** Screen-change,
+  click-verify, manual-next and retry changed steps after awaiting OCR/grounding
+  without clearing the previous step's timers. Every transition now calls
+  `_clearEscalation()` before awaiting, and timer callbacks also verify the
+  guide id + step index they were scheduled for.
+- **Plugin reloads leaked routes, listeners and helper processes.** A second
+  apply now retires the previous instance through a global lifecycle symbol,
+  captures the index-inject listener disposer, and replaces a stale duplicate
+  route left by an old reload. `HelperClient.stop()` now refuses late calls
+  instead of respawning an orphan helper, and disposing an idle engine does not
+  wake a cold helper. Added `test/helper-client.test.mjs` plus the cold-dispose
+  regression test.
+- **Fallback answers were empty for reasoning models.** The fallback call is
+  raised from 220 to 800 max tokens, reasoning deltas are counted separately
+  from the JSON answer, and `llm` log lines now include reasoningChars,
+  finish kind and output tokens (never the reasoning text or screenshot).
+
+### Added
+- **Exact local app-name context for the planner.** `lib/apps.js` reads only
+  `*.lnk` filenames from the Start Menu (three levels) and desktop shortcut
+  folders, then passes up to 16 names overlapping the task or requested app.
+  The prompt gets an explicit look-alike rule, e.g. `WorkBuddy` is the domestic
+  app and `WorkBuddy AI` the international one; only the user's named app is
+  chosen.
+- Regression tests in `test/apps.test.mjs`, `test/llm.test.mjs` and the engine
+  suite cover the physical-pixel fallback anchor, timer cancellation across
+  async grounding, reasoning-stream separation and shortcut ranking —
+  54 tests total.
+- Cleanup now awaits the final caption hide before stopping the helper, so a
+  hot reload no longer logs `caption-error: native helper has been stopped`.
+
 ## 0.2.1 — 2026-12-27
 
 ### Fixed

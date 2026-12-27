@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseJsonLoose, normalizePlan, normalizeFallback, buildPlannerPrompt, buildFallbackPrompt } from '../lib/prompts.js'
+import { parseJsonLoose, normalizePlan, normalizeFallback, buildPlannerPrompt, buildFallbackPrompt, PLANNER_SYSTEM, FALLBACK_SYSTEM } from '../lib/prompts.js'
 
 test('parseJsonLoose handles fences, prose and trailing commas', () => {
   assert.deepEqual(parseJsonLoose('{"a":1}'), { a: 1 })
@@ -65,11 +65,36 @@ test('normalizeFallback converts 0..1000 coordinates to frame pixels with offset
   assert.equal(clamped.y, 0)
 })
 
+test('normalizeFallback prefers the centre of a bounding box', () => {
+  const opts = { frameWidth: 1000, frameHeight: 1000 }
+  const boxed = normalizeFallback({ found: true, bbox: [400, 200, 600, 400], x: 100, y: 100 }, opts)
+  assert.equal(boxed.x, 500)
+  assert.equal(boxed.y, 300)
+  assert.equal(boxed.boxed, true)
+  const objectBox = normalizeFallback({ found: true, box: { left: 400, top: 200, right: 600, bottom: 400 } }, opts)
+  assert.equal(objectBox.x, 500)
+  const malformed = normalizeFallback({ found: true, bbox: [500, 200, 400, 400], x: 250, y: 750 }, opts)
+  assert.equal(malformed.x, 250)
+  const pointOnly = normalizeFallback({ found: true, x: 250, y: 750 }, opts)
+  assert.equal(pointOnly.y, 750)
+  assert.equal(pointOnly.boxed, false)
+})
+
 test('prompts embed the task, foreground window and step fields', () => {
   const p = buildPlannerPrompt({ task: '安装 Python', app: 'Setup', foreground: { title: 'Python 3.12 Setup', process: 'python-3.12.exe' } })
   assert.ok(p.includes('安装 Python'))
   assert.ok(p.includes('python-3.12.exe'))
   assert.ok(p.includes('Python 3.12 Setup'))
+  const withApps = buildPlannerPrompt({ task: '打开 WorkBuddy 领取每日 100 积分', installedApps: ['WorkBuddy', 'WorkBuddy AI'] })
+  assert.ok(withApps.includes('WorkBuddy、WorkBuddy AI'))
+  assert.ok(withApps.includes('WorkBuddy AI'))
+  assert.ok(withApps.includes('不要换成 WorkBuddy AI'))
+  assert.ok(PLANNER_SYSTEM.includes('标题栏'))
+  assert.ok(PLANNER_SYSTEM.includes('开始菜单搜索'))
+  assert.ok(FALLBACK_SYSTEM.includes('标题栏'))
+  assert.ok(PLANNER_SYSTEM.includes('纯数字'))
+  assert.ok(FALLBACK_SYSTEM.includes('电池百分比'))
+  assert.ok(withApps.includes('不代表图标此刻出现在截图里'))
   const f = buildFallbackPrompt({ step: { goal: '点下一步', hint: '点右下角', action: 'click', anchor: { text: 'Next', near: 'Back' }, fallback: '右下角蓝色按钮' }, level: 2 })
   assert.ok(f.includes('Next'))
   assert.ok(f.includes('右下角蓝色按钮'))

@@ -19,7 +19,7 @@
         reasoningEffort: low
         # 界面切换检测与响应
         watchIntervalMs: 140
-        changeThreshold: 0.02
+        changeThreshold: 0.006
         advanceThreshold: 0.035
         settleMs: 120
         # 分层提示：6 秒没进展升级为更具体的提示，14 秒给出完整步骤说明

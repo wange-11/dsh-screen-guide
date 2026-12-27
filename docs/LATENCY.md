@@ -61,11 +61,11 @@ The cursor is presented **before** the baseline reset, so the user sees it at ~0
 
 1. **Plan once, ground locally** — the model writes each step's target as literal on-screen text; OCR + string matching turns that into coordinates in milliseconds.
 2. **Two-stage OCR** — crop to the foreground window first (≈130 ms, less clutter, better accuracy); full frame only when the crop yields nothing.
-3. **Idle fast path** — `GetLastInputInfo`; if the user hasn't touched mouse/keyboard for `idleSkipMs` (2.5 s), `capture-diff` returns without reading the screen. Between actions the watch loop costs microseconds per tick.
+3. **Idle fast path + probe** — `GetLastInputInfo`; if the user hasn't touched mouse/keyboard for `idleSkipMs` (2.5 s), most watch ticks return without reading the screen, but the engine still runs one real `capture-diff` every `idleProbeMs` (1.5 s). That catches input-free changes (another process opening a window) without giving up the idle saving.
 4. **Self-overlay immunity** — after every caption/cursor update the helper re-baselines the fingerprint (`capture-diff {reset:true}`) and the engine ignores changes for `suppressMs` (320 ms); mutations are counted (`_mutating`) so the watch tick never races an overlay update. Without this, drawing the caption itself looked like a screen change.
 5. **Precomputation** — cursor distance field, annulus pixel list, conic-angle table and arrow fill/outline/shadow masks are built once per radius; caption frames are cached by content (hover variants included), the soft shadow is cached per geometry, and text glyph masks are cached per string.
 6. **Warm-up** — the helper starts the Python OCR worker during `init`, so the first OCR does not pay the ~0.8–1.5 s interpreter + winrt import cost.
-7. **Cheap change detection** — 40×24 HALFTONE fingerprint (mean luminance delta), threshold 0.02; a 150 ms poll interval with a ~30 ms cost only while the user is active.
+7. **Cheap change detection** — 40×24 HALFTONE fingerprint (mean luminance delta), threshold 0.006; a 150 ms poll interval with a ~30 ms cost only while the user is active. The threshold is above the measured idle noise (0.0002–0.0004) yet below a small popup’s delta (0.011–0.016); at 0.02 such popups were silently missed.
 8. **Early feedback everywhere** — `start()` shows the thinking caption before the planner call; transitions show "看到新界面，正在识别" immediately; fallback paths always have a caption on screen before the model is called.
 
 ## Reproduce
@@ -91,8 +91,9 @@ Acceptance thresholds checked by the demo: `grounded: true`, every transition `s
 |---|---|
 | `watchIntervalMs` (140) | lower → faster detection, more CPU while active |
 | `settleMs` (120) | lower → faster, but may OCR mid-animation (a retry after `retrySettleMs` compensates) |
-| `changeThreshold` (0.02) | lower → catches smaller changes (checkbox tick), more false positives |
+| `changeThreshold` (0.006) | lower → catches smaller changes (checkbox tick, popup), more false positives. Measured idle noise is 0.0002–0.0004; a WorkBuddy account menu was 0.011–0.016 |
 | `idleSkipMs` (2500) | higher → more idle skipping; lower → catches animation-driven changes sooner |
+| `idleProbeMs` (1500) | maximal delay before an input-free screen change is noticed; lower → higher idle CPU |
 | `suppressMs` (320) | window after own overlay updates during which changes are absorbed |
 | `reasoningEffort` (`low`) | planner / fallback latency vs quality |
 | `maxWidth`/`quality` for planner JPEG | 1280 / 72 → 1024 / 70 saves ~30 ms if planner upload is the bottleneck |

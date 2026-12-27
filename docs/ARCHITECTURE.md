@@ -69,7 +69,7 @@ start(task)
 Watch loop (`_watchTick`, guarded by `_watchBusy`, `_changeBusy`, `_mutating`):
 
 ```
-helper.capture-diff { idleSkipMs }
+helper.capture-diff { idleSkipMs }   (a probe without idleSkipMs runs every idleProbeMs)
   changed < threshold  → maybe _checkSensitive() (throttled 800 ms)
   changed ≥ threshold  → _handleChange()
         settle wait → capture frame + foreground → _ocrTwoStage()
@@ -86,7 +86,7 @@ helper.capture-diff { idleSkipMs }
 1. Crop to the foreground window (if it covers < 88% of the frame and is at least 160×80) → OCR crop. Coordinates are offset back to screen space.
 2. If `evaluate(lines)` found nothing → OCR the full frame.
 
-`_resolveStep` combines OCR (crop → full) with the vision fallback (`FALLBACK_SYSTEM`, 0..1000 coordinates scaled to the JPEG size plus the frame origin). Latency of each transition is recorded in `s.transitions` (`source`, `ocrMs`, `matchMs`, `visionMs`, `totalMs`); `status()` exposes p50/p90.
+`_resolveStep` combines OCR (crop → full) with the vision fallback (`FALLBACK_SYSTEM`, 0..1000 coordinates scaled to the physical frame size plus the frame origin; a valid `bbox` centre is preferred over x/y). A candidate that covers less than 85% of its OCR line is weighted by `0.2 + 0.8 × coverage`, so a word inside a chat sentence cannot become an anchor; the planner prompt requires an actionable label and a Win-search path when no shortcut is visibly confirmed. Latency of each transition is recorded in `s.transitions` (`source`, `ocrMs`, `matchMs`, `visionMs`, `totalMs`); `status()` exposes p50/p90.
 
 Click handling:
 
@@ -187,6 +187,7 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `lib/engine.js` | GuideEngine |
 | `lib/text.js` | anchor matching |
 | `lib/prompts.js` | prompts, JSON repair, plan/fallback normalisation |
+| `lib/apps.js` | local shortcut names that overlap the task (look-alike app disambiguation) |
 | `lib/llm.js` | host vision model access |
 | `lib/helper-client.js` | helper RPC |
 | `lib/tools.js` / `lib/routes.js` | tools / HTTP routes |
@@ -201,4 +202,4 @@ Contents: a step-progress pill (done dots, an accent pill around the current ste
 | `helper/ocr-client.js` / `helper/ocr-worker.py` | OCR |
 | `client/pill.js` | DSH UI status pill |
 | `scripts/*` | setup, smoke tests, demo, syntax check |
-| `test/*` | 40 unit tests |
+| `test/*` | 55 unit tests |

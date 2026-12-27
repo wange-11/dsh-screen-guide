@@ -14,6 +14,7 @@ class FakeHelper extends EventEmitter {
     this.calls = []
     this.state = {
       diff: 0,
+      idle: false,
       lines: [],
       fg: { title: 'Python 3.12 Setup', process: 'python-3.12.exe', rect: { left: 0, top: 0, right: 2560, bottom: 1600 } },
       frameSeq: 0,
@@ -26,7 +27,10 @@ class FakeHelper extends EventEmitter {
     switch (cmd) {
       case 'init': return { ok: true, version: '0.1.0' }
       case 'capture-frame': return { ok: true, path: `frame-${++st.frameSeq}.bgra`, width: 2560, height: 1600, x: 0, y: 0, ...(args.jpeg ? { jpeg: 'ZmFrZS1qcGVn', jpegWidth: 1280, jpegHeight: 800 } : {}) }
-      case 'capture-diff': return { ok: true, changed: st.diff, ms: 1 }
+      case 'capture-diff': {
+        if (args.idleSkipMs && !args.reset && st.idle) return { ok: true, changed: 0, idle: true, idleMs: args.idleSkipMs + 1, ms: 0 }
+        return { ok: true, changed: st.diff, ms: 1 }
+      }
       case 'ocr': return { ok: true, lines: st.lines, ms: 80, cropped: false }
       case 'foreground': return { ok: true, foreground: st.fg }
       case 'overlay-show': return { ok: true }
@@ -69,7 +73,7 @@ function makeEngine({ helper, llm, config = {} }) {
     suppressMs: 0,
     escalateMs: 60000,
     escalate2Ms: 120000,
-    changeThreshold: 0.02,
+    changeThreshold: 0.006,
     advanceThreshold: 0.035,
     ...config,
   })
@@ -95,6 +99,7 @@ test('start plans once and grounds step 1 via OCR', async (t) => {
   assert.equal(r.grounded, true)
   assert.equal(llm.calls.length, 1) // planner only, no fallback
   assert.equal(llm.calls[0].tag, 'plan')
+  assert.ok(llm.calls[0].maxTokens >= 3000) // 8 steps + reasoning must not be cut off at max-tokens
 
   const ov = helper.lastOverlay()
   assert.equal(ov.x, 850)
@@ -138,6 +143,52 @@ test('interface change auto-advances to the next step without calling the model'
   assert.ok(st.latency.transitions[1].totalMs >= 0)
 })
 
+test('small popup-sized change (.012) advances; idle noise does not trigger OCR', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = SCREEN1
+  const llm = new FakeLLM(PLAN2)
+  const engine = makeEngine({ helper, llm })
+  t.after(() => engine.dispose())
+
+  await engine.start({ task: '安装 Python' })
+  const ocrCalls = () => helper.calls.filter(([cmd]) => cmd === 'ocr').length
+  const ocrBeforeNoise = ocrCalls()
+  helper.state.diff = 0.0004 // measured idle noise of the 40×24 luminance fingerprint
+  await sleep(180)
+  assert.equal(engine.status().stepIndex, 0)
+  assert.equal(ocrCalls(), ocrBeforeNoise)
+
+  helper.state.lines = SCREEN2
+  helper.state.diff = 0.012 // measured WorkBuddy account-menu change (~0.011–0.016)
+  for (let i = 0; i < 60; i++) {
+    if (engine.status().stepIndex === 1 && helper.lastOverlay()?.x === 1580) break
+    await sleep(25)
+  }
+  helper.state.diff = 0
+  assert.equal(engine.status().stepIndex, 1)
+  assert.equal(engine.status().current.goal, '开始安装')
+  assert.equal(helper.lastOverlay().x, 1580)
+  assert.equal(llm.calls.length, 1) // the local OCR path still handles the transition
+})
+
+test('idle fast-path still probes for input-free screen changes', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = SCREEN1
+  helper.state.idle = true
+  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2), config: { watchIntervalMs: 30, idleSkipMs: 2500, idleProbeMs: 180 } })
+  t.after(() => engine.dispose())
+
+  await engine.start({ task: '安装 Python' })
+  await sleep(90) // several ticks take the idle-skip path
+  helper.state.lines = SCREEN2
+  helper.state.diff = 0.08 // e.g. another process opened the window
+  for (let i = 0; i < 40 && engine.status().stepIndex === 0; i++) await sleep(25)
+
+  assert.equal(engine.status().stepIndex, 1)
+  assert.ok(helper.calls.some(([cmd, args]) => cmd === 'capture-diff' && args.idleSkipMs))
+  assert.ok(helper.calls.some(([cmd, args]) => cmd === 'capture-diff' && !args.idleSkipMs && !args.reset))
+})
+
 test('vision fallback locates a step when OCR has no matching text', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = [mkLine('Welcome', 100, 100, 200, 30)]
@@ -149,10 +200,13 @@ test('vision fallback locates a step when OCR has no matching text', async (t) =
   const r = await engine.start({ task: '打开高级选项' })
   assert.equal(r.ok, true)
   assert.equal(r.grounded, true)
+  const fallbackCall = llm.calls.find((c) => c.tag === 'fallback')
+  assert.ok(fallbackCall)
   assert.equal(llm.calls.filter((c) => c.tag === 'fallback').length, 1)
+  assert.ok(fallbackCall.maxTokens >= 600) // reasoning models need room for internal thinking plus JSON
   const ov = helper.lastOverlay()
-  assert.equal(ov.x, 640) // 0.5 * 1280
-  assert.equal(ov.y, 400) // 0.5 * 800
+  assert.equal(ov.x, 1280) // 0.5 * 2560 physical frame width, not the 1280 preview width
+  assert.equal(ov.y, 800) // 0.5 * 1600 physical frame height, not the 800 preview height
   assert.equal(engine.status().latency.transitions[0].source, 'vision')
 })
 
@@ -296,4 +350,51 @@ test('planner failure surfaces as a caption and an error result', async (t) => {
   assert.ok(r.error.includes('llm timeout'))
   assert.equal(engine.status().state, 'error')
   assert.equal(helper.lastCaption().mode, 'done')
+})
+
+test('a step change cancels old escalation timers while the new step is grounding', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = SCREEN1
+  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2), config: { escalateMs: 120, escalate2Ms: 300 } })
+  t.after(() => engine.dispose())
+  await engine.start({ task: '安装 Python' })
+  await sleep(150)
+  assert.equal(engine.status().hintLevel, 2)
+
+  const originalGround = engine._groundCurrent.bind(engine)
+  engine._groundCurrent = async (...args) => { await sleep(250); return originalGround(...args) }
+  await engine.control('next')
+  const st = engine.status()
+  assert.equal(st.stepIndex, 1)
+  assert.equal(st.hintLevel, 1)
+
+  // The freshly scheduled escalation for the new step still works afterwards.
+  await sleep(150)
+  assert.equal(engine.status().hintLevel, 2)
+})
+
+test('dispose of an idle engine does not wake a cold helper', () => {
+  const helper = new FakeHelper()
+  helper.alive = false
+  let calls = 0
+  const originalCall = helper.call.bind(helper)
+  helper.call = (...args) => { calls += 1; return originalCall(...args) }
+  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  engine.dispose()
+  assert.equal(calls, 0)
+})
+
+test('dispose awaits the final hide before a caller stops the helper', async () => {
+  const helper = new FakeHelper()
+  const originalCall = helper.call.bind(helper)
+  helper.call = async (cmd, args) => { if (cmd === 'caption-hide') await sleep(25); return originalCall(cmd, args) }
+  const engine = makeEngine({ helper, llm: new FakeLLM(PLAN2) })
+  let finished = false
+  const pending = engine.dispose().then(() => { finished = true })
+  await sleep(5)
+  assert.equal(finished, false)
+  await pending
+  assert.equal(finished, true)
+  assert.ok(helper.calls.some((c) => c[0] === 'overlay-hide'))
+  assert.ok(helper.calls.some((c) => c[0] === 'caption-hide'))
 })

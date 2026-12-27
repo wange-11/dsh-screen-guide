@@ -2,7 +2,8 @@
 // to click. Replaces the plain ring with a small "magic pointer":
 //
 //   • a crisp arrow cursor whose tip sits exactly on the target,
-//   • a breathing halo ring with white keylines (readable on any background),
+//   • a breathing "aurora" ring: a conic hue band (hue travels around the
+//     circle) with white keylines, a rotating white glint and a soft halo,
 //   • expanding ripple waves,
 //   • orbiting sparkles,
 //   • a continuous hue cycle (warm orange → pink → violet → blue → teal → back)
@@ -34,6 +35,19 @@ export function hslToRgb(h, s, l) {
   else { r = c; b = x }
   return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)]
 }
+
+// A static half-degree HSL palette. The aurora ring just indexes into it, so
+// adding an angle-dependent hue gradient costs one table lookup per pixel.
+const HUE_LUT = (() => {
+  const lut = new Uint8Array(720 * 3)
+  for (let i = 0; i < 720; i++) {
+    const [r, g, b] = hslToRgb(i / 2, 0.88, 0.58)
+    lut[i * 3] = r
+    lut[i * 3 + 1] = g
+    lut[i * 3 + 2] = b
+  }
+  return lut
+})()
 
 // Classic arrow silhouette, tip at (0,0), pointing down-right, unit = 1 px at scale 1.
 const ARROW = [
@@ -115,6 +129,14 @@ export class GuideCursor {
         this.dist[i] = d
         if (d <= outer) this.ringIdx.push(i)
       }
+    }
+
+    // Polar angle of every ring pixel: powers the conic (aurora) hue band and
+    // the rotating glint. Precomputed once; per-frame work is a lookup only.
+    this.ringAngle = new Float32Array(this.ringIdx.length)
+    for (let n = 0; n < this.ringIdx.length; n++) {
+      const i = this.ringIdx[n]
+      this.ringAngle[n] = Math.atan2(Math.floor(i / size) + 0.5 - half, (i % size) + 0.5 - half)
     }
 
     // Arrow masks (fill / outline / shadow) over the arrow's bounding box.
@@ -231,7 +253,7 @@ export class GuideCursor {
     const phase = (t / 1300) % 1
     const pulse = 1 + 0.05 * Math.sin(phase * Math.PI * 2)
     const r = R * pulse
-    const thick = Math.max(4, R * 0.115)
+    const thick = Math.max(4, R * 0.125)
     const ringOuter = r + thick / 2 + 2.2 * S
     const ringInner = r - thick / 2 - 2.2 * S
     const inv2s2 = 1 / (2 * (R * 0.24) * (R * 0.24))
@@ -251,9 +273,13 @@ export class GuideCursor {
 
     const idx = this.ringIdx
     const dist = this.dist
+    const angle = this.ringAngle
+    const sweep = (t / 2400) * Math.PI * 2
+    const hueSpread = 95
     for (let n = 0; n < idx.length; n++) {
       const i = idx[n]
       const d = dist[i]
+      const ang = angle[n]
       const p = i * 4
       let A = 0, B = 0, G = 0, Rr = 0
 
@@ -273,18 +299,27 @@ export class GuideCursor {
         }
       }
 
-      // inner tint + soft centre glow (marks the exact target point)
+      // inner tint (same aurora colours as the ring) + soft centre glow
       if (d < r) {
         const f = 1 - d / r
-        a = 0.15 * f * f
-        Rr = cr1 * a + Rr * (1 - a); G = cg1 * a + G * (1 - a); B = cb1 * a + B * (1 - a); A = a + A * (1 - a)
+        const hi = ((Math.floor((hue + ((ang + Math.PI) / (Math.PI * 2)) * hueSpread) * 2) % 720) + 720) % 720 * 3
+        a = 0.16 * f * f
+        Rr = HUE_LUT[hi] / 255 * a + Rr * (1 - a); G = HUE_LUT[hi + 1] / 255 * a + G * (1 - a); B = HUE_LUT[hi + 2] / 255 * a + B * (1 - a); A = a + A * (1 - a)
         a = 0.26 * Math.exp(-d * d * invGlow)
         if (a > 0.002) { Rr = cr1 * a + Rr * (1 - a); G = cg1 * a + G * (1 - a); B = cb1 * a + B * (1 - a); A = a + A * (1 - a) }
       }
 
-      // main ring
-      a = clamp01(0.5 + thick / 2 - Math.abs(d - r))
-      if (a > 0.002) { Rr = cr1 * a + Rr * (1 - a); G = cg1 * a + G * (1 - a); B = cb1 * a + B * (1 - a); A = a + A * (1 - a) }
+      // main ring — an aurora band whose hue travels around the circle
+      const ringD = clamp01(0.5 + thick / 2 - Math.abs(d - r))
+      if (ringD > 0.002) {
+        const hi = ((Math.floor((hue + ((ang + Math.PI) / (Math.PI * 2)) * hueSpread) * 2) % 720) + 720) % 720 * 3
+        Rr = HUE_LUT[hi] / 255 * ringD + Rr * (1 - ringD); G = HUE_LUT[hi + 1] / 255 * ringD + G * (1 - ringD); B = HUE_LUT[hi + 2] / 255 * ringD + B * (1 - ringD); A = ringD + A * (1 - ringD)
+        // one soft white glint circles the rim like light on a glass ring
+        let da = ang - sweep
+        da -= Math.round(da / (Math.PI * 2)) * Math.PI * 2
+        const gl = Math.exp(-(da * da) / (2 * 0.42 * 0.42)) * 0.62 * ringD
+        if (gl > 0.003) { Rr = gl + Rr * (1 - gl); G = gl + G * (1 - gl); B = gl + B * (1 - gl); A = gl + A * (1 - gl) }
+      }
 
       // white keylines for contrast on dark backgrounds
       a = clamp01(0.5 + 1.1 * S - Math.abs(d - ringOuter)) * 0.92
@@ -307,8 +342,13 @@ export class GuideCursor {
       const sy = half + Math.sin(ang) * rad
       const sr = (2.0 + 0.9 * Math.sin(orbitT * 3 + k)) * S
       const col = hslToRgb(hue + 30 + k * 38, 0.95, 0.68)
-      const tw = 0.55 + 0.35 * Math.sin(orbitT * 4 + k * 2.3)
-      this.canvas.fillCircle(sx, sy, Math.max(0.8, sr), col, clamp01(tw))
+      const tw = clamp01(0.55 + 0.35 * Math.sin(orbitT * 4 + k * 2.3))
+      this.canvas.fillCircle(sx, sy, Math.max(0.8, sr), col, tw)
+      // a tiny four-point flare makes the dot read as a sparkle
+      const flare = Math.max(2.5, sr) * 2.3
+      const fw = Math.max(1, 0.8 * S)
+      this.canvas.strokeLine(sx - flare, sy, sx + flare, sy, fw, col, tw * 0.35)
+      this.canvas.strokeLine(sx, sy - flare, sx, sy + flare, fw, col, tw * 0.35)
     }
 
     // arrow cursor: gentle tap along its own axis

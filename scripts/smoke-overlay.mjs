@@ -72,7 +72,8 @@ try {
   shot('overlay-hint.jpg')
   {
     const f = cap.capture()
-    cropPng(f, 760, f.height - 420, 1040, 300, 'crop-caption.png')
+    const m = 24
+    cropPng(f, caption.winX - m, caption.winY - m, caption.winW + m * 2, caption.winH + m * 2, 'crop-caption.png')
     cropPng(f, Math.round(primary.width * 0.5) - 170, Math.round(primary.height * 0.42) - 170, 340, 340, 'crop-ring.png')
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-screen-guide",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DeepSeek Harness 引导式教学插件：读取当前屏幕，用圆圈高亮目标位置、用迷你悬浮小窗提示按键，引导用户自己完成电脑操作（软件安装、写代码、解题等），而不是代替用户操作。",
   "type": "module",
   "main": "lib/index.js",
@@ -75,7 +75,7 @@
     "test": "node --test test/*.test.mjs",
     "setup:ocr": "node scripts/setup-ocr.mjs",
     "demo": "node scripts/dev-demo.mjs",
-    "overlay": "node scripts/dev-overlay.mjs",
+    "overlay": "node scripts/smoke-overlay.mjs",
     "check": "node scripts/check-syntax.mjs"
   },
   "dependencies": {

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.2.0 — 2026-12-27
+
+Visual polish for the cursor and caption window, plus safer scripts.
+
+### Changed
+- **Aurora cursor** (`helper/cursor.js`): the main ring is now a conic hue band
+  (720-entry HSL LUT, 95° hue spread around the ring) with a rotating white glint.
+  Sparkles gained four-point flares; the arrow, halo, ripples and emphasis-aware
+  motion remain. The conic angle for every ring pixel is precomputed.
+- **Caption window** (`helper/caption.js`): soft-shadow card with a 20 logical px
+  shadow margin (cached per geometry, ≤4), pill-style step progress (current step
+  highlighted), 17 px/600 title, raised primary button with a top highlight, a
+  larger check badge drawn from anti-aliased strokes, and keycap bottom lips.
+  Frame cache is bounded to 24 entries; the window reports `winX`/`winY` for cropping.
+- `helper/render.js`: `Canvas.strokeLine()` (round-capped analytic AA) and
+  `Canvas.blit()` used by the new shadow composite.
+- `scripts/smoke-overlay.mjs` crops `out/crop-caption.png` from `caption.winX/winY`.
+- `package.json` `overlay` script now points at `scripts/smoke-overlay.mjs` (the old
+  target `dev-overlay.mjs` did not exist); `scripts/check-syntax.mjs` now also
+  verifies local script paths named by `package.json`.
+- Version 0.2.0 (package.json, package-lock.json, lib/index.js, helper/index.js).
+
+### Added
+- `test/render.test.mjs`: 5 tests for `roundRectSdf`, `Canvas.strokeLine`,
+  `Canvas.blit` and `hslToRgb` — 40 tests total.
+- Local out/ benches (not shipped): 120-frame cursor timing and caption compose timing.
+- `assets/preview-en.png` and `assets/preview-zh.png`: README previews drawn with the real `Canvas`, `GuideCursor` and `CaptionWindow` renderers (synthetic; no screen capture).
+
+### Measured (2560×1600 @150% DPI)
+- Aurora cursor render: p50 2.6 ms/frame (avg 2.7, p90 3.2), 304×304.
+- Caption compose: ~45 ms cold (first shadow), 10–16 ms new step, ~0.1 ms cached.
+- Interface transition (OCR path): p50 222 ms, p90 252 ms (3 transitions, latest run).
 ## 0.1.0 — 2026-12-26
 
 First release.

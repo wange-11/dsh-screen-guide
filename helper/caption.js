@@ -7,24 +7,28 @@
 // focus stays in whatever app the user is learning.
 
 import { LayeredWindow, mouseXY, WM } from './windows.js'
-import { Canvas, TextRasterizer } from './render.js'
+import { Canvas, TextRasterizer, roundRectSdf } from './render.js'
 import { SystemParametersInfoW, SPI_GETWORKAREA, uiScale } from './win32.js'
 
 const MAX_W_LOGICAL = 820
-const PAD_LOGICAL = 18
+const PAD_LOGICAL = 20
 const BTN_H_LOGICAL = 38
 const BTN_GAP_LOGICAL = 8
-const BTN_RADIUS_LOGICAL = 11
-const BAR_RADIUS_LOGICAL = 18
+const BTN_RADIUS_LOGICAL = 12
+const BAR_RADIUS_LOGICAL = 22
 const KEY_H_LOGICAL = 32
 const CHIP_H_LOGICAL = 24
+// Transparent margin around the card so a soft drop shadow can fade out
+// completely before the window edge.
+const SHADOW_LOGICAL = 20
+const SHADOW_DROP_LOGICAL = 4
 
 const BG = [24, 26, 31]
 const WHITE = [255, 255, 255]
 const KEY_BG = [244, 245, 247]
 const KEY_TEXT = [17, 19, 23]
 
-const TITLE_FONT = { size: 16, weight: 600 }
+const TITLE_FONT = { size: 17, weight: 600 }
 const WHY_FONT = { size: 13.5, weight: 400 }
 const BTN_FONT = { size: 14, weight: 500 }
 const KEY_FONT = { size: 14, weight: 600 }
@@ -46,9 +50,12 @@ export class CaptionWindow {
     this.hover = null
     this.hitRects = []
     this.frames = new Map()
+    this.shadows = new Map()
     this.win = null
     this.winW = 0
     this.winH = 0
+    this.winX = 0
+    this.winY = 0
     this.visible = false
     this.dotTimer = null
     this.dotPhase = 0
@@ -151,8 +158,10 @@ export class CaptionWindow {
     this.hitRects = frame.hits
     const work = this._workArea()
     const x = Math.round(work.left + (work.right - work.left - frame.w) / 2)
-    const y = Math.round(work.bottom - 44 * this.scale - frame.h)
+    const y = Math.round(work.bottom - 44 * this.scale - frame.h + (frame.pad || 0))
     this.win.present(x, y, frame.canvas)
+    this.winX = x
+    this.winY = y
     this.visible = true
   }
 
@@ -190,13 +199,16 @@ export class CaptionWindow {
     const showDots = state.mode === 'hint' && stepTotal > 0 && stepNow > 0 && !state.chip
     const dotR = px(4.2)
     const dotGap = px(6)
+    const dotW = px(18)
+    const dots = showDots ? Math.min(stepTotal, 9) : 0
     let chipText = state.chip || ''
     let chipM = null
     let chipW = 0
     if (showDots) {
       chipM = R.rasterize(`${stepNow}/${stepTotal}`, { ...font(CHIP_FONT), singleLine: true })
-      const dots = Math.min(stepTotal, 9)
-      chipW = dots * dotR * 2 + (dots - 1) * dotGap + px(8) + chipM.width
+      let dw = 0
+      for (let i = 0; i < dots; i++) dw += i + 1 === stepNow ? dotW : dotR * 2
+      chipW = dw + Math.max(0, dots - 1) * dotGap + px(8) + chipM.width
     } else if (chipText) {
       chipM = R.rasterize(chipText, { ...font(CHIP_FONT), singleLine: true })
       chipW = chipM.width + px(20)
@@ -251,23 +263,21 @@ export class CaptionWindow {
     const rowY = PAD
     const rowMid = rowY + rowH / 2
     if (showDots && chipM) {
-      const dots = Math.min(stepTotal, 9)
-      let dx = PAD + dotR
+      let dx = PAD
       for (let i = 0; i < dots; i++) {
-        const cyDot = rowMid
-        const stateOf = i + 1 < stepNow ? 'done' : i + 1 === stepNow ? 'now' : 'todo'
-        if (stateOf === 'now') {
-          canvas.fillCircle(dx, cyDot, dotR * 1.35, accent, 1)
-          canvas.fillCircle(dx, cyDot, dotR * 0.55, WHITE, 0.95)
-        } else if (stateOf === 'done') {
-          canvas.fillCircle(dx, cyDot, dotR, accent, 0.95)
+        if (i + 1 === stepNow) {
+          // the current step is a small accent pill, the rest stay quiet dots
+          canvas.fillRoundRect(dx, rowMid - dotR, dotW, dotR * 2, dotR, accent, 1)
+          canvas.fillCircle(dx + dotW / 2, rowMid, dotR * 0.52, WHITE, 0.95)
+          dx += dotW + dotGap
         } else {
-          canvas.fillCircle(dx, cyDot, dotR, WHITE, 0.2)
-          canvas.fillCircle(dx, cyDot, dotR * 0.62, WHITE, 0.22)
+          const cx = dx + dotR
+          if (i + 1 < stepNow) canvas.fillCircle(cx, rowMid, dotR, accent, 0.9)
+          else canvas.fillCircle(cx, rowMid, dotR, WHITE, 0.18)
+          dx += dotR * 2 + dotGap
         }
-        dx += dotR * 2 + dotGap
       }
-      dx += px(2)
+      dx += px(8) - dotGap
       canvas.drawMask(chipM.mask, chipM.w, chipM.h, dx, Math.round(rowMid - chipM.height / 2), WHITE, 0.62)
     } else if (chipM) {
       const cy = rowY + Math.round((Math.min(rowH, px(26)) - CHIP_H) / 2)
@@ -281,20 +291,15 @@ export class CaptionWindow {
         const badgeR = px(11)
         const bx = PAD + badgeR
         const by = rowMid
+        canvas.fillCircle(bx, by, badgeR * 1.45, [34, 197, 94], 0.16)
         canvas.fillCircle(bx, by, badgeR, [34, 197, 94], 1)
-        // check mark drawn as a chain of round dots along two segments
+        // crisp round-capped check mark (smooth, no dot chain)
         const pts = [[-0.42, 0.02], [-0.12, 0.32], [0.44, -0.3]]
-        const drawSeg = (p0, p1) => {
-          const steps = 14
-          for (let k = 0; k <= steps; k++) {
-            const t = k / steps
-            const x = bx + (p0[0] + (p1[0] - p0[0]) * t) * badgeR
-            const y = by + (p0[1] + (p1[1] - p0[1]) * t) * badgeR
-            canvas.fillCircle(x, y, px(1.55), WHITE, 1)
-          }
+        const cw = Math.max(2, px(2.6))
+        for (let i = 0; i < 2; i++) {
+          const p0 = pts[i], p1 = pts[i + 1]
+          canvas.strokeLine(bx + p0[0] * badgeR, by + p0[1] * badgeR, bx + p1[0] * badgeR, by + p1[1] * badgeR, cw, WHITE, 1)
         }
-        drawSeg(pts[0], pts[1])
-        drawSeg(pts[1], pts[2])
       }
       canvas.drawMask(titleM.mask, titleM.w, titleM.h, tx, rowY, WHITE, 0.97)
       if (state.mode === 'thinking') {
@@ -316,10 +321,13 @@ export class CaptionWindow {
       const isHover = hover === b.id
       if (b.primary) {
         canvas.fillRoundRect(bx, by, b.w, BTN_H, BTN_RADIUS, accent, 1)
+        // soft top-light + rim make the accent button feel raised
+        canvas.fillRoundRect(bx + 1, by + 1, b.w - 2, Math.round(BTN_H * 0.46), BTN_RADIUS, WHITE, 0.10)
+        canvas.strokeRoundRect(bx + 0.5, by + 0.5, b.w - 1, BTN_H - 1, BTN_RADIUS, WHITE, 0.22, 1)
         if (isHover) canvas.fillRoundRect(bx, by, b.w, BTN_H, BTN_RADIUS, WHITE, 0.16)
       } else {
         canvas.fillRoundRect(bx, by, b.w, BTN_H, BTN_RADIUS, WHITE, isHover ? 0.2 : 0.08)
-        canvas.strokeRoundRect(bx + 0.5, by + 0.5, b.w - 1, BTN_H - 1, BTN_RADIUS, WHITE, 0.18, 1)
+        canvas.strokeRoundRect(bx + 0.5, by + 0.5, b.w - 1, BTN_H - 1, BTN_RADIUS, WHITE, isHover ? 0.34 : 0.18, 1)
       }
       const m = R.rasterize(b.label, { ...font(BTN_FONT), singleLine: true })
       canvas.drawMask(m.mask, m.w, m.h, bx + Math.round((b.w - m.width) / 2), by + Math.round((BTN_H - m.height) / 2), WHITE, b.primary ? 0.98 : 0.9)
@@ -330,7 +338,7 @@ export class CaptionWindow {
     let y = rowY + rowH
     if (whyM) {
       y += px(6)
-      canvas.drawMask(whyM.mask, whyM.w, whyM.h, PAD, y, WHITE, 0.62)
+      canvas.drawMask(whyM.mask, whyM.w, whyM.h, PAD, y, WHITE, 0.68)
       y += whyM.height
     }
     if (keysW) {
@@ -342,17 +350,77 @@ export class CaptionWindow {
           canvas.drawMask(it.m.mask, it.m.w, it.m.h, PAD + it.x + Math.round((px(18) - it.m.width) / 2), y + Math.round((KEY_H - it.m.height) / 2), WHITE, 0.5)
         } else {
           const kx = PAD + it.x
-          canvas.fillRoundRect(kx, y, it.w, KEY_H, px(7), KEY_BG, 0.97)
-          canvas.strokeRoundRect(kx + 0.5, y + 0.5, it.w - 1, KEY_H - 1, px(7), [15, 23, 42], 0.3, 1)
+          canvas.fillRoundRect(kx, y, it.w, KEY_H, px(8), KEY_BG, 0.97)
+          // a darker bottom lip gives the keycap a subtle raised edge
+          canvas.fillRoundRect(kx + px(1), y + KEY_H - px(5), it.w - px(2), px(4), px(2), [15, 23, 42], 0.14)
+          canvas.strokeRoundRect(kx + 0.5, y + 0.5, it.w - 1, KEY_H - 1, px(8), [15, 23, 42], 0.26, 1)
           const km = R.rasterize(it.text, { ...font(KEY_FONT), singleLine: true })
           canvas.drawMask(km.mask, km.w, km.h, kx + Math.round((it.w - km.width) / 2), y + Math.round((KEY_H - km.height) / 2), KEY_TEXT, 0.96)
         }
       }
     }
 
-    const frame = { canvas, w, h, hits }
-    if (this.frames.size > 32) this.frames.clear()
+    // Float the card on a soft drop shadow. The window is larger than the card
+    // by `sp` on every side so the shadow can fade to zero before the edge.
+    const sp = px(SHADOW_LOGICAL)
+    const outW = w + sp * 2
+    const outH = h + sp * 2
+    const drop = px(SHADOW_DROP_LOGICAL)
+    const shadow = this._shadow(outW, outH, w, h, sp, drop, BAR_RADIUS)
+    const out = new Canvas(outW, outH)
+    out.data.set(shadow.data)
+    out.blit(canvas, sp, sp)
+    for (const hit of hits) { hit.x += sp; hit.y += sp }
+
+    const frame = { canvas: out, w: outW, h: outH, pad: sp, hits }
+    if (this.frames.size >= 24) this.frames.delete(this.frames.keys().next().value)
     this.frames.set(key, frame)
     return frame
+  }
+
+  /**
+   * Soft drop shadow for a card of the given size. The shadow is cached by
+   * geometry because hover and caption text changes reuse the same card size.
+   * Only the band outside the card is sampled: the card covers the rest.
+   */
+  _shadow(outW, outH, w, h, sp, drop, radius) {
+    const key = `${outW}x${outH}:${sp}:${drop}:${radius}`
+    const hit = this.shadows.get(key)
+    if (hit) return hit
+    const c = new Canvas(outW, outH)
+    const data = c.data
+    const band = (x0, x1, y0, y1) => {
+      if (x1 <= x0 || y1 <= y0) return
+      for (let yy = y0; yy < y1; yy++) {
+        for (let xx = x0; xx < x1; xx++) {
+          const sd = roundRectSdf(xx + 0.5 - sp, yy + 0.5 - sp - drop, 0.5, 0.5, w - 1, h - 1, radius)
+          if (sd >= sp) continue
+          const t = sd <= 0 ? 1 : 1 - sd / sp
+          const a = 0.5 * Math.pow(t, 1.6)
+          if (a < 0.002) continue
+          data[(yy * outW + xx) * 4 + 3] = Math.round(a * 255)
+        }
+      }
+    }
+    const cx0 = sp + radius
+    const cx1 = sp + w - radius
+    for (let yy = drop; yy < outH; yy++) {
+      if (yy >= sp && yy < sp + h) {
+        if (yy >= sp + radius && yy < sp + h - radius) {
+          // straight side rows: only the two bands beside the opaque card
+          band(0, sp, yy, yy + 1)
+          band(sp + w, outW, yy, yy + 1)
+        } else {
+          // corner band: the top/bottom edge needs a full scan
+          band(0, cx0, yy, yy + 1)
+          band(cx1, outW, yy, yy + 1)
+        }
+      } else {
+        band(0, outW, yy, yy + 1)
+      }
+    }
+    this.shadows.set(key, c)
+    if (this.shadows.size > 4) this.shadows.delete(this.shadows.keys().next().value)
+    return c
   }
 }

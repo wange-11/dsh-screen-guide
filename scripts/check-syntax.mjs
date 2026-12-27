@@ -53,5 +53,19 @@ for (const rel of mustExist) {
   }
 }
 console.log(`package files: ${mustExist.filter(Boolean).length - missing}/${mustExist.filter(Boolean).length} present`)
-if (failed > 0 || missing > 0) process.exit(1)
+
+// Every local .js/.mjs/.py path named by an npm script must exist.
+let missingScripts = 0
+for (const [name, cmd] of Object.entries(pkg.scripts || {})) {
+  for (const m of String(cmd).matchAll(/[^\s"']+\.(?:mjs|js|py)\b/g)) {
+    const rel = m[0].replace(/^\.\//, '')
+    if (rel.includes('*')) continue
+    if (!fs.existsSync(path.join(root, rel))) {
+      missingScripts += 1
+      console.error('MISSING SCRIPT TARGET', name, rel)
+    }
+  }
+}
+console.log(`script targets: ${missingScripts === 0 ? 'all present' : missingScripts + ' missing'}`)
+if (failed > 0 || missing > 0 || missingScripts > 0) process.exit(1)
 console.log('CHECK_SYNTAX_OK')

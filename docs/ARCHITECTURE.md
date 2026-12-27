@@ -22,7 +22,7 @@
 │ helper/                                                            │
 │   capture.js  ScreenCapturer: DIB BitBlt + 40×24 fingerprint       │
 │   cursor.js   GuideCursor: SDF-rendered animated pointer           │
-│   caption.js  CaptionWindow: dots/keycaps/buttons/animated dots    │
+│   caption.js  CaptionWindow: shadow card, progress pill, keycaps, buttons    │
 │   render.js   Canvas (premultiplied BGRA) + GDI text rasterizer    │
 │   windows.js  LayeredWindow: WS_EX_LAYERED + UpdateLayeredWindow   │
 │   win32.js    koffi bindings (user32/gdi32/kernel32)               │
@@ -146,24 +146,24 @@ koffi FFI to `user32.dll`, `gdi32.dll`, `kernel32.dll`; structs `POINT`, `SIZE`,
 
 ### GuideCursor (`cursor.js`)
 
-Window ~304×304 px at 150% DPI. Precomputed once per radius: per-pixel distance array, the active annulus pixel list, and arrow masks (fill coverage by 2×2 supersampling, outline band from the polygon SDF, soft shadow from the shifted SDF). Each frame (33 ms timer):
+Window 304×304 px at 150% DPI. Precomputed once per radius: per-pixel distance array, the active annulus pixel list, the polar-angle array for the conic band, and arrow masks (fill coverage by 2×2 supersampling, outline band from the polygon SDF, soft shadow from the shifted SDF). Each frame (33 ms timer):
 
 - hue = base + elapsed/5600·360; `hslToRgb` gives the frame colour;
-- ring: breathing radius, soft halo, two staggered expanding ripples (hue-shifted), inner tint + centre glow, main ring, white outer/inner keylines;
-- three orbiting sparkles (hue-shifted, twinkling);
+- ring: breathing radius, soft halo, two staggered expanding ripples (hue-shifted), inner tint + centre glow, then an **aurora** main ring — a conic hue band (720-entry HSL LUT, 95° hue spread around the circle) with a rotating white glint and white outer/inner keylines;
+- three orbiting sparkles (hue-shifted, twinkling) with four-point flares;
 - arrow: tap bob along its own axis, soft shadow → coloured outline → near-white fill tinted 6% with the hue.
 
-Emphasis 1–3 multiplies animation speed (×1, ×1.45, ×1.9), ripple amplitude and halo strength. Measured render cost: 3.1 ms/frame.
+Emphasis 1–3 multiplies animation speed (×1, ×1.45, ×1.9), ripple amplitude and halo strength. Measured render cost: p50 2.6 ms/frame (avg 2.7, p90 3.2; 120 frames).
 
 ### CaptionWindow (`caption.js`)
 
-Fixed bottom dock: `x = workArea centre`, `y = workArea.bottom − 44·scale − height`. Layout is computed from measured text; the window is recreated only when its size changes. Frames are cached by `JSON(state, hover, dotPhase)`.
+Fixed bottom dock: the visible card sits at `y = workArea.bottom − 44·scale − cardHeight`; a transparent 20-logical-px margin around it holds the soft drop shadow (cached by geometry). Layout is computed from measured text; the window is recreated only when its size changes. Frames are cached by `JSON(state, hover, dotPhase)` (bounded to 24).
 
-Contents: progress dots + `n/N` (or a chip), title (wraps to available width), right-aligned buttons (primary = accent), optional "why" line, optional keycap row (`label [key] + [key] …`), green check badge for `tone: 'done'`, three animated dots for `thinking` (320 ms timer). Hover highlights buttons via `WM_MOUSEMOVE`; `WM_LBUTTONUP` hit-tests buttons and emits `caption-click`. `WS_EX_NOACTIVATE` keeps keyboard focus in the app being taught.
+Contents: a step-progress pill (done dots, an accent pill around the current step dot, `n/N`), 17 px/600 title (wraps to available width), right-aligned raised buttons (primary = accent with a top highlight), optional "why" line, optional keycap row (`label [key] + [key] …`) with a bottom lip, green check badge for `tone: 'done'`, three animated dots for `thinking` (320 ms timer). Hover highlights buttons via `WM_MOUSEMOVE`; `WM_LBUTTONUP` hit-tests buttons and emits `caption-click`. `WS_EX_NOACTIVATE` keeps keyboard focus in the app being taught.
 
 ### Text rendering (`render.js`)
 
-`TextRasterizer` draws white text on a black 32-bit DIB with GDI `DrawTextW` (`ANTIALIASED_QUALITY`, `Microsoft YaHei UI`) and uses the red channel as coverage; results are cached per `(text, size, weight, maxWidth)`. `Canvas` provides premultiplied rounded rects/circles/mask compositing with 1 px analytic anti-aliasing.
+`TextRasterizer` draws white text on a black 32-bit DIB with GDI `DrawTextW` (`ANTIALIASED_QUALITY`, `Microsoft YaHei UI`) and uses the red channel as coverage; results are cached per `(text, size, weight, maxWidth)`. `Canvas` provides premultiplied rounded rects/circles/round-capped line strokes/mask and blit compositing with 1 px analytic anti-aliasing.
 
 ### OCR worker (`ocr-worker.py`, `ocr-client.js`)
 
@@ -201,4 +201,4 @@ Contents: progress dots + `n/N` (or a chip), title (wraps to available width), r
 | `helper/ocr-client.js` / `helper/ocr-worker.py` | OCR |
 | `client/pill.js` | DSH UI status pill |
 | `scripts/*` | setup, smoke tests, demo, syntax check |
-| `test/*` | 35 unit tests |
+| `test/*` | 40 unit tests |

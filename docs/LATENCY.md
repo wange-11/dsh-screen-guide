@@ -16,14 +16,14 @@ task + ───▶ │ vision model → plan: steps with text anchors │
 screenshot  └───────────────────────────────────────────────┘
                                │ anchors (strings visible on screen)
 interface ──▶ capture diff ──▶ OCR (crop → full) ──▶ anchor match ──▶ cursor + caption
- change       ~30 ms           ~130 / ~330 ms         1–3 ms           ~15–25 ms
+ change       ~30 ms           ~130 / ~250 ms         1–3 ms           ~15–25 ms
                                │ miss
                                └──▶ vision fallback (1.5–2.5 s) + immediate "识别中" caption
 ```
 
 ## Measured numbers
 
-Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), DSH desktop 0.3.0-rc.5, Windows OCR `zh-Hans-CN`, Node 22, `koffi` 3.5.1.
+Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), DSH desktop 0.3.0-rc.5, Windows OCR `zh-Hans-CN`, Node 24.21.0, `koffi` 3.5.1.
 
 | Stage | Measurement | Notes |
 |---|---|---|
@@ -34,11 +34,11 @@ Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), D
 | Foreground-crop OCR (2163×1353) | **115–137 ms** | common case: target inside the active window; the worker reads just the crop rows from the frame file (no Node-side copy / temp file) |
 | Full-screen OCR (2560×1600) | **160–193 ms** (warm) · 326–392 ms (incl. retry / cold) | when the target is outside the foreground crop |
 | Anchor match (`findAnchor`, ~50 lines) | 1–3 ms | pure JS |
-| GuideCursor render | 3.1 ms / frame | 30 fps timer, precomputed distance field + SDF masks |
-| Caption compose | 33 ms first, ~10 ms new step, 0.004 ms cached | GDI text masks cached |
+| Aurora GuideCursor render (304×304) | **p50 2.6 ms / frame** (avg 2.7, p90 3.2; 120 frames) | 30 fps timer, precomputed distance field, conic-angle table + SDF masks |
+| Caption compose | **~45 ms cold** (first shadow build), **10–16 ms** new step, **~0.1 ms** cached | shadow cached per geometry (≤4), frames (≤24), GDI text masks cached |
 | JPEG encode 1280×800 q72 | 90–100 ms | planner / fallback only |
-| **Interface transition, OCR path** | **p50 144–333 ms · p90 321–400 ms** | 3 transitions per run, `scripts/dev-demo.mjs` on the real desktop (anchors outside the foreground window → full OCR each time); 3 runs on 2026-12-27 |
-| Interface transition, crop-OCR path (target inside active window) | ≈ capture 30 + crop OCR 130 + match 2 + draw 25 ≈ **190 ms** (expected from component measurements) | not separately measured end-to-end in the dry run |
+| **Interface transition, OCR path** | **p50 222 ms · p90 252 ms** (3 transitions: 222 / 252 / 213 ms; latest `scripts/dev-demo.mjs` run, 0.2.0) | anchors outside the foreground window → full OCR each time; prior 0.1.0 runs ranged p50 144–333 ms |
+| Interface transition, crop-OCR path (target inside active window) | ≈ capture 30 + crop OCR 130 + match 2 + draw ~18 (caption 15.8 + cursor 2.6) ≈ **180 ms** (expected from component measurements) | not separately measured end-to-end in the dry run |
 | Vision fallback transition | model dependent (target 1.5–2.5 s) + ~0.2 s local | measured only with a stub model in tests |
 
 > Honest caveat: the dry run uses a stub planner (0 ms), so **planner latency is not included** in the numbers above. Planner latency equals one vision call with `reasoningEffort: low` on the user's configured model; the caption shows "正在思考步骤…" immediately so the UI reacts within ~150 ms of `start()` regardless.
@@ -52,10 +52,10 @@ Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), D
 | Capture frame (raw BGRA) | ~30 ms | 220 ms |
 | OCR foreground crop | ~130 ms | 350 ms |
 | Anchor match | ~2 ms | 352 ms |
-| Caption compose (new step) + cursor first frame | ~25 ms | ~377 ms |
+| Caption compose (new step) + cursor first frame | ~18 ms (15.8 + 2.6) | ~370 ms |
 | Baseline reset after drawing | ~30 ms | (off the critical path, runs after the cursor is visible) |
 
-The cursor is presented **before** the baseline reset, so the user sees it at ~0.38 s.
+The cursor is presented **before** the baseline reset, so the user sees it at ~0.37 s.
 
 ## Optimizations that make it hold
 
@@ -63,7 +63,7 @@ The cursor is presented **before** the baseline reset, so the user sees it at ~0
 2. **Two-stage OCR** — crop to the foreground window first (≈130 ms, less clutter, better accuracy); full frame only when the crop yields nothing.
 3. **Idle fast path** — `GetLastInputInfo`; if the user hasn't touched mouse/keyboard for `idleSkipMs` (2.5 s), `capture-diff` returns without reading the screen. Between actions the watch loop costs microseconds per tick.
 4. **Self-overlay immunity** — after every caption/cursor update the helper re-baselines the fingerprint (`capture-diff {reset:true}`) and the engine ignores changes for `suppressMs` (320 ms); mutations are counted (`_mutating`) so the watch tick never races an overlay update. Without this, drawing the caption itself looked like a screen change.
-5. **Precomputation** — cursor distance field, annulus pixel list, arrow fill/outline/shadow masks are built once per radius; caption frames are cached by content (hover variants included); text glyph masks are cached per string.
+5. **Precomputation** — cursor distance field, annulus pixel list, conic-angle table and arrow fill/outline/shadow masks are built once per radius; caption frames are cached by content (hover variants included), the soft shadow is cached per geometry, and text glyph masks are cached per string.
 6. **Warm-up** — the helper starts the Python OCR worker during `init`, so the first OCR does not pay the ~0.8–1.5 s interpreter + winrt import cost.
 7. **Cheap change detection** — 40×24 HALFTONE fingerprint (mean luminance delta), threshold 0.02; a 150 ms poll interval with a ~30 ms cost only while the user is active.
 8. **Early feedback everywhere** — `start()` shows the thinking caption before the planner call; transitions show "看到新界面，正在识别" immediately; fallback paths always have a caption on screen before the model is called.
@@ -79,8 +79,8 @@ node scripts/smoke-helper.mjs     # helper protocol + timings (capture / OCR / J
 `dev-demo.mjs` prints a `latency` block:
 
 ```json
-{ "count": 3, "p50Ms": 333, "p90Ms": 348,
-  "transitions": [ { "step": 1, "source": "ocr", "totalMs": 333, "ocrMs": 329, "matchMs": 1, "visionMs": 0 }, ... ] }
+{ "count": 3, "p50Ms": 222, "p90Ms": 252,
+  "transitions": [ { "step": 1, "source": "ocr", "totalMs": 222, "ocrMs": 217, "matchMs": 1, "visionMs": 0 }, ... ] }
 ```
 
 Acceptance thresholds checked by the demo: `grounded: true`, every transition `source: "ocr"`, `p50Ms < 1000`.

@@ -4,6 +4,10 @@
 
 English | [中文](README.zh.md)
 
+![Synthetic preview of the aurora cursor and floating caption](assets/preview-en.png)
+
+*Synthetic preview — drawn by the helper's own `Canvas` and `CaptionWindow` renderers; it contains no screen capture.*
+
 ---
 
 ## What it does
@@ -11,7 +15,7 @@ English | [中文](README.zh.md)
 Ask "how do I install Python and add it to PATH?", "how do I fix this setting?", or "how do I start this problem?" — a normal assistant would just do it for you. **Screen Guide does the opposite**:
 
 - It reads the current screen and splits the task into 3–8 small steps.
-- Each step is shown with a **dynamic colored cursor** (arrow + halo ring + ripples + sparkles, hue continuously cycling) pointing at the target, plus a **mini caption** docked at the bottom that spells out the keys to press.
+- Each step is shown with a **dynamic colored cursor** (arrow inside a conic rainbow ring with a travelling glint, ripples and sparkles, hue continuously cycling) pointing at the target, plus a **mini caption** docked at the bottom that spells out the keys to press.
 - Do it right and it advances by itself; stall and hints escalate in three levels; click the wrong thing and it only nudges you back — it never takes over mouse or keyboard.
 - When you finish, a short review card recaps what you just learned.
 
@@ -19,9 +23,9 @@ Ask "how do I install Python and add it to PATH?", "how do I fix this setting?",
 
 | | |
 |---|---|
-| **Sub-second transitions** | Interface changes run through a local pipeline (capture diff → OCR → anchor match → draw) with **measured p50 333 ms / p90 348 ms** — no vision model in the loop |
-| **Dynamic colored cursor** | Arrow pointer + breathing halo + expanding ripples + orbiting sparkles; hue flows orange → coral → pink → violet → blue → teal; three emphasis levels (the longer you stall, the faster and bolder it moves) |
-| **Floating keycap caption** | Progress dots, step hint, a one-line "why", keycap-style keys (`Ctrl` + `Shift` + `Esc`), clickable 下一步 / 重来 / 停止 buttons; never steals focus |
+| **Sub-second transitions** | Interface changes run through a local pipeline (capture diff → OCR → anchor match → draw) with **measured p50 222 ms / p90 252 ms** — no vision model in the loop |
+| **Aurora cursor** | Arrow pointer inside a conic rainbow ring (hue sweeps around the band + a rotating white glint), breathing halo, expanding ripples, orbiting four-point sparkles; three emphasis levels (the longer you stall, the faster and bolder it moves) |
+| **Floating keycap caption** | Soft-shadow card with a step-progress pill, step hint, a one-line "why", keycap-style keys (`Ctrl` + `Shift` + `Esc`), raised 下一步 / 重来 / 停止 buttons; never steals focus |
 | **Three-level teaching hints** | L1: point + one sentence · after 6 s → L2: what you should see when done · after 14 s → L3: full walkthrough of the step |
 | **Click verification** | Lightweight left-button polling (no hooks). Click the target and the screen is re-checked ~0.4 s later, so small-diff steps (checkboxes, typing) advance too |
 | **Wrong-click coaching** | Clicking elsewhere shows "that's not the target — look at the circle" and re-emphasizes the pointer. It never clicks for you |
@@ -33,13 +37,13 @@ Ask "how do I install Python and add it to PATH?", "how do I fix this setting?",
 
 | Stage | Measured |
 |---|---|
-| Interface change → cursor visible (OCR path, `scripts/dev-demo.mjs`) | **p50 333 ms · p90 348 ms** (3 transitions) |
+| Interface change → cursor visible (OCR path, `scripts/dev-demo.mjs`) | **p50 222 ms · p90 252 ms** (3 transitions, 2026-12-27) |
 | Foreground-crop OCR (2163×1353) | 126–131 ms |
 | Full-screen OCR (2560×1600) | 326–392 ms |
 | Screen capture (GDI BitBlt, virtual desktop) | 24–35 ms |
 | Change fingerprint (40×24 luminance diff) | 27–46 ms; **skipped after 2.5 s without input (≈0 ms)** |
-| Dynamic cursor render | 3.1 ms / frame (30 fps) |
-| Caption redraw | ~33 ms first, ~10 ms per new step, 0.004 ms cached |
+| Aurora cursor render (304×304, 150% DPI) | p50 2.6 ms / frame (avg 2.7, p90 3.2; 30 fps) |
+| Caption redraw | ~45 ms cold (first shadow), ~10–16 ms per new step, ~0.1 ms cached |
 | JPEG for planner/fallback (1280 wide q72) | 90–100 ms |
 | Step planning (one vision call) | depends on model/network; **not** part of the transition metric above |
 
@@ -140,8 +144,8 @@ DSH host process (Cordis plugin, lib/)
         │ JSON-lines over stdio                          │ HTTP /dsh-screen-guide/*
   helper/ (Node + koffi, no compiler needed)              client/pill.js status pill
      capture.js  virtual-desktop BitBlt + 40×24 fingerprint + idle fast path
-     cursor.js   GuideCursor: hue-cycling pointer, halo, ripples, sparkles
-     caption.js  bottom caption: dots, keycaps, buttons, animated thinking dots
+     cursor.js   GuideCursor: aurora conic ring, glint, ripples, sparkles
+     caption.js  CaptionWindow: shadow card, step pill, keycaps, buttons
      index.js    command server, click polling, hotkey polling, foreground info
      ocr-client.js ─spawn─▶ ocr-worker.py (Windows.Media.Ocr via winrt, private venv)
 ```
@@ -155,7 +159,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 3. **Two-stage OCR** — foreground window crop first (~130 ms), full screen only if needed (~330 ms).
 4. **Idle skip** — `GetLastInputInfo`; no input for 2.5 s → no screen read at all. With input → one 30 ms diff.
 5. **Own overlay never trips the detector** — after drawing, the current screen becomes the diff baseline and changes are briefly suppressed.
-6. **Precomputation** — cursor distance field and arrow SDF masks are computed once (3.1 ms/frame); caption frames are cached per content.
+6. **Precomputation** — cursor distance field, conic-angle table and arrow SDF masks are computed once (2.6 ms/frame p50); caption frames are cached per content and the soft shadow is cached per geometry.
 7. **Warm-up** — the helper spawns the OCR worker on init, so the first OCR is not delayed by a cold start.
 
 ## Privacy & safety
@@ -168,7 +172,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 ## Development
 
 ```bash
-npm test                        # 35 unit tests (node --test)
+npm test                        # 40 unit tests (node --test)
 npm run check                   # syntax + manifest file check
 node scripts/smoke-helper.mjs   # helper end-to-end: capture / OCR / cursor / caption
 node scripts/dev-demo.mjs       # real-screen dry run (live OCR anchors, no API key needed)
@@ -178,7 +182,7 @@ npm run setup:ocr               # install local OCR dependencies
 
 ## Limitations & roadmap
 
-- **v0.1 is Windows 10/11 only**; macOS needs its own helper (protocol and host side are decoupled).
+- **v0.2 is Windows 10/11 only**; macOS needs its own helper (protocol and host side are decoupled).
 - Multi-monitor: capture covers the virtual desktop and cursor coordinates are virtual-screen; the caption docks on the primary monitor's work area.
 - Vision-fallback coordinates (0..1000) are approximate by nature — a safety net, not the main path.
 - Plan quality depends on the configured vision model; use one with image input (e.g. `deepseek-v4.1-flash`).

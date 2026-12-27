@@ -103,6 +103,49 @@ export class Canvas {
     }
   }
 
+  /** Stroke a line segment with round caps (used for check marks, glints). */
+  strokeLine(x1, y1, x2, y2, width, color, alpha = 1) {
+    const r = width / 2
+    const sx = x2 - x1, sy = y2 - y1
+    const len2 = sx * sx + sy * sy
+    const [cr, cg, cb] = color
+    const x0 = Math.max(0, Math.floor(Math.min(x1, x2) - r - 1))
+    const y0 = Math.max(0, Math.floor(Math.min(y1, y2) - r - 1))
+    const x1b = Math.min(this.width, Math.ceil(Math.max(x1, x2) + r + 1))
+    const y1b = Math.min(this.height, Math.ceil(Math.max(y1, y2) + r + 1))
+    for (let py = y0; py < y1b; py++) {
+      for (let px = x0; px < x1b; px++) {
+        const qx = px + 0.5 - x1, qy = py + 0.5 - y1
+        let t = len2 > 0 ? (qx * sx + qy * sy) / len2 : 0
+        t = t < 0 ? 0 : t > 1 ? 1 : t
+        const dx = qx - t * sx, dy = qy - t * sy
+        const cov = clamp01(0.5 + r - Math.sqrt(dx * dx + dy * dy)) * alpha
+        if (cov <= 0) continue
+        this._blend((py * this.width + px) * 4, cb, cg, cr, cov)
+      }
+    }
+  }
+
+  /** Composite another premultiplied canvas onto this one at (dx, dy). */
+  blit(src, dx, dy) {
+    const x0 = Math.max(0, dx), y0 = Math.max(0, dy)
+    const x1 = Math.min(this.width, dx + src.width)
+    const y1 = Math.min(this.height, dy + src.height)
+    for (let py = y0; py < y1; py++) {
+      for (let px = x0; px < x1; px++) {
+        const si = ((py - dy) * src.width + (px - dx)) * 4
+        const a = src.data[si + 3] / 255
+        if (a <= 0) continue
+        const di = (py * this.width + px) * 4
+        const inv = 1 - a
+        this.data[di] = Math.min(255, Math.round(src.data[si] + this.data[di] * inv))
+        this.data[di + 1] = Math.min(255, Math.round(src.data[si + 1] + this.data[di + 1] * inv))
+        this.data[di + 2] = Math.min(255, Math.round(src.data[si + 2] + this.data[di + 2] * inv))
+        this.data[di + 3] = Math.min(255, Math.round(src.data[si + 3] + this.data[di + 3] * inv))
+      }
+    }
+  }
+
   /** Composite a single-channel coverage mask (0..255) tinted with `color`. */
   drawMask(mask, mw, mh, dx, dy, color, alpha = 1) {
     const [r, g, b] = color

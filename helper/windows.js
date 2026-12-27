@@ -7,6 +7,7 @@ import {
   CreateWindowExW, DestroyWindow, ShowWindow, UpdateLayeredWindow, DefWindowProcW,
   PeekMessageW, TranslateMessage, DispatchMessageW, CreateCompatibleDC, DeleteDC,
   SelectObject, DeleteObject, GdiFlush, initDpi,
+  SetWindowDisplayAffinity,
   writeBytes,
 } from './win32.js'
 import { createDib } from './capture.js'
@@ -75,6 +76,11 @@ export class LayeredWindow {
     this.hwnd = CreateWindowExW(exStyle, this.className, '', WS.POPUP, 0, 0, width, height, 0, 0, this._hInstance, null)
     if (!this.hwnd) throw new Error('CreateWindowExW failed')
     this._registry.set(this.hwnd, this)
+    // WDA_EXCLUDEFROMCAPTURE (Win10 2004+): the overlay stays visible to the
+    // user but is absent from GDI captures, so it cannot trigger change
+    // detection or confuse the next vision decision. Best effort on old builds.
+    try { this.captureExcluded = !!SetWindowDisplayAffinity(this.hwnd, 0x11) }
+    catch { this.captureExcluded = false }
 
     this.memDc = CreateCompatibleDC(0)
     this.dib = createDib(this.memDc, width, height)

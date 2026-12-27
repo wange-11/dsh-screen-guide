@@ -136,6 +136,10 @@ export const UpdateLayeredWindow = user32.func(
 export const SetWindowPos = user32.func(
   'int __stdcall SetWindowPos(uintptr_t hWnd, uintptr_t hWndInsertAfter, int X, int Y, int cx, int cy, uint32_t uFlags)',
 )
+// Keep our own ring and caption out of screen capture. Without this the 33ms
+// cursor animation and every caption repaint look like a new interface to the
+// change detector (and to the vision model).
+export const SetWindowDisplayAffinity = user32.func('int __stdcall SetWindowDisplayAffinity(uintptr_t hWnd, uint32_t dwAffinity)')
 export const RegisterClassExW = user32.func('uint16_t __stdcall RegisterClassExW(_In_ SSG_WNDCLASSEXW *lpwcx)')
 export const UnregisterClassW = user32.func('int __stdcall UnregisterClassW(uintptr_t lpClassName, uintptr_t hInstance)')
 export const DefWindowProcW = user32.func('intptr_t __stdcall DefWindowProcW(uintptr_t hWnd, uint32_t Msg, uintptr_t wParam, intptr_t lParam)')

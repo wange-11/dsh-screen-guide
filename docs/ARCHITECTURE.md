@@ -2,7 +2,7 @@
 
 `dsh-screen-guide` has three cooperating parts:
 
-1. **Host plugin** (`lib/`) — runs inside the DSH (Cordis) host process. Registers agent tools, serves local HTTP routes, injects the status pill, and runs `GuideEngine`.
+1. **Host plugin** (`lib/`) — runs inside the DSH (Cordis) host process. Registers agent tools, serves local HTTP routes and runs `GuideEngine`.
 2. **Native helper** (`helper/`) — a long-lived Node child process that owns everything needing Win32: screen capture, the layered overlay windows (cursor + caption), foreground inspection, click/hotkey polling, and the OCR worker.
 3. **OCR worker** (`helper/ocr-worker.py`) — Python process using `Windows.Media.Ocr` through `winrt-*` packages in a private venv.
 
@@ -11,7 +11,6 @@
 │ lib/index.js   apply(ctx, config)                                  │
 │   ├─ tools.register(screen_guide_start|status|control|setup)       │
 │   ├─ ctx.inject(['webServer']) → lib/routes.js                     │
-│   ├─ ctx.on('webserver/index-inject') → inject /dsh-screen-guide/pill.js
 │   └─ GuideEngine (lib/engine.js)                                   │
 │         ├─ VisionLLM (lib/llm.js) → ctx.llm.stream + ctx.attachments
 │         ├─ text.js findAnchor()   (pure, unit-tested)              │
@@ -39,7 +38,7 @@
 - Creates `HelperClient`, `VisionLLM`, `GuideEngine`.
 - Registers four tools via `ctx.tools.register` (falls back to `ctx.inject(['tools'])` if the service appears later).
 - On `webServer` availability registers routes (`lib/routes.js`).
-- Listens to `webserver/index-inject` and appends one `script` row that loads `/dsh-screen-guide/pill.js` (idempotent, wrapped in try/catch so it can never break the host UI).
+- **No page script is injected.** The native helper caption is the only guidance UI. The old pill file, its script route and the `webserver/index-inject` listener are gone; `/dsh-screen-guide/status` is an idle-only compatibility stub so a page that loaded an old pill hides itself.
 - `ctx.on('dispose')` tears everything down (engine timers, helper shutdown, route disposers).
 
 ### Tools (`lib/tools.js`)
@@ -55,7 +54,7 @@
 
 States: `idle → planning → guiding ⇄ paused → finished | error`.
 
-There is no upfront plan. `steps` is an append-only short history of prompts offered (retry replaces the current item); no total is known. The caption and pill show “第 N 步” only (`total: null` in status; `stepsOffered`, `thinkCount`, `thinkMs`, `thinkTotalMs` are exposed).
+There is no upfront plan. `steps` is an append-only short history of prompts offered (retry replaces the current item); no total is known. The caption shows “第 N 步” only (`total: null` in status; `stepsOffered`, `thinkCount`, `thinkMs`, `thinkTotalMs` are exposed).
 
 ```
 start(task, app?)
@@ -68,14 +67,16 @@ start(task, app?)
   └─ done / blocked: finish with the model's message
 ```
 
-The decision contract asks for exactly one next step: `{status, app, message, step:{goal,hint,why,action,keys,typeText,anchor:{text,near,bbox},fallback,expect}}`; `anchor.bbox` is a tight 0..1000 `[x1,y1,x2,y2]` box, or null. `buildDecisionPrompt` supplies the task, app, foreground process/title, up to 16 related installed-app candidates (none imply a visible icon), up to six earlier prompts and a reason cue (`start`, `screen-change`, `click`, `next`, `retry`). The prompt forbids planning ahead and the model answers with one step, or `done` / `blocked` with a short message.
+A prompt rule also says that when the target application already occupies the foreground, the guide should continue inside that window instead of telling the user to open its desktop icon again. The decision contract asks for exactly one next step: `{status, app, message, step:{goal,hint,why,action,keys,typeText,anchor:{text,near,bbox},fallback,expect}}`; `anchor.bbox` is a tight 0..1000 `[x1,y1,x2,y2]` box, or null. `buildDecisionPrompt` supplies the task, app, foreground process/title, up to 16 related installed-app candidates (none imply a visible icon), up to six earlier prompts and a reason cue (`start`, `screen-change`, `click`, `next`, `retry`). The prompt forbids planning ahead and the model answers with one step, or `done` / `blocked` with a short message.
 
 Watch loop (`_watchTick`, guarded by `_watchBusy`, `_changeBusy`, `_mutating`):
 
 ```
 helper.capture-diff { idleSkipMs }   (a probe without idleSkipMs runs every idleProbeMs)
   changed < threshold  → maybe _checkSensitive() (throttled 800 ms)
-  changed ≥ threshold  → _handleChange()
+  changed ≥ threshold  → record _lastMotionAt; wait for quiet
+        still motion (any tick ≥ threshold) → reset the wait; no decision
+        quiet for changeStableMs → one _handleChange()
         settle wait → capture frame + JPEG + foreground → thinking caption
         → _thinkDecision('screen-change') → _applyDecision(...)
              step    → ground it (OCR first, then the decision bbox, then vision fallback)
@@ -83,14 +84,14 @@ helper.capture-diff { idleSkipMs }   (a probe without idleSkipMs runs every idle
              blocked → finish with the model's reason
 ```
 
-Every real screen change asks a fresh question about the new frame — there is no next-anchor comparison and no `autoAdvance` setting. A verified click also recaptures and thinks (reason `click`). Manual `next` recaptures and appends a new decision; `retry` recaptures and replaces the current history item. While the call is pending the caption says “看到新界面，正在想下一步” / “好，你在继续，正在看下一步” / “再看一眼，重新想一次”. A failed decision shows “刚才没想出来下一步” with 再想一次 / 下一步 / 停止 buttons. Events: `think-start`, `think`, `think-error`, `think-failed`; `thinkMs` is the last decision and `thinkTotalMs` accumulates all of them.
+The stability gate (`changeStableMs`, default 600 ms; clamp 0–5000) turns motion into a change only after the screen has been quiet that long. A loading animation keeps updating `_lastMotionAt` and logs `change-pending` once per burst; after the wait the watcher logs `change-stable` and starts exactly one fresh decision. `changeStableMs: 0` disables the gate for fast tests. Every settled screen change asks a fresh question about the new frame — there is no next-anchor comparison and no `autoAdvance` setting. A verified click also recaptures and thinks (reason `click`). Manual `next` recaptures and appends a new decision; `retry` recaptures and replaces the current history item. While the call is pending the caption says “看到新界面，正在想下一步” / “好，你在继续，正在看下一步” / “再看一眼，重新想一次”. A failed decision shows “刚才没想出来下一步” with 再想一次 / 下一步 / 停止 buttons. Events: `think-start`, `think`, `think-error`, `think-failed`; `thinkMs` is the last decision and `thinkTotalMs` accumulates all of them.
 
 `_ocrTwoStage(frame, fg, evaluate)`:
 
 1. Crop to the foreground window (if it covers < 88% of the frame and is at least 160×80) → OCR crop. Coordinates are offset back to screen space.
 2. If `evaluate(lines)` found nothing → OCR the full frame.
 
-`_resolveStep` grounds the decision locally. If the step names visible `anchor.text`, two-stage OCR with `findAnchor` (threshold 0.6) supplies the pixel anchor. If that misses and the same decision has a valid `anchor.bbox`, `normalizeFallback({found:true,bbox,confidence:.8})` turns it into a pixel anchor with `rect` and source `vision` (`vision-anchor {from:'decision'}`); `_refineVisionAnchor` then takes a 360×240 crop around its centre from the 1280-wide JPEG, enlarges it 3× and asks one focused `refine` vision call (`buildVisionRefinePrompt`) to re-box the actual control before mapping the box back. If no anchor exists and `fallbackToVision` is on, one extra `FALLBACK_SYSTEM`/`buildFallbackPrompt` call proposes a bbox, with the same optional refine. Refinement only applies to boxed answers, never OCR; an error or not-found keeps the first anchor. Events: `vision-anchor`, `vision-refined`, `fallback-error`, `refine-error`. A candidate that covers less than 85% of its OCR line is weighted by `0.2 + 0.8 × coverage`, so a word inside a chat sentence cannot become an anchor; the prompt requires an actionable label and a Win-search path when no shortcut is visibly confirmed. Each transition in `s.transitions` records `source`, `ocrMs`, `matchMs`, `visionMs`, `thinkMs`, `totalMs`; `status()` exposes p50/p90.
+`_resolveStep» grounds the decision locally. If the step names visible `anchor.text», two-stage OCR with `findAnchor» (threshold 0.6) supplies the pixel anchor; a valid `anchor.bbox» from the same decision becomes `expectedRect» for that search, rejecting candidates whose centre lies outside the box padded by `max(24, min(w,h)×0.75)» px. If OCR misses, `normalizeFallback({found:true,bbox,confidence:.8})» turns the bbox into a candidate anchor with `rect» and source `vision» (`vision-anchor {from:'decision'}»); `_refineVisionAnchor» takes an adaptive crop (360–960×240–600 JPEG px), enlarges it 2× or 3× and asks one focused `refine» vision call (`buildVisionRefinePrompt») to re-box the actual control before mapping the box back. Refinement only applies to boxed answers, never OCR. An unverified box is discarded: a refine error or `found:false» logs `refine-miss» and leaves no anchor, so when `fallbackToVision» is on the separate `FALLBACK_SYSTEM» / `buildFallbackPrompt» full-frame locator runs; its answer can be refined again. `visionMs» covers both. Events: `vision-anchor», `vision-refined», `refine-miss», `fallback-error», `refine-error». A candidate that covers less than 85% of its OCR line is weighted by `0.2 + 0.8 × coverage», so a word inside a chat sentence cannot become an anchor; the prompt requires an actionable label and a Win-search path when no shortcut is visibly confirmed. Each transition in `s.transitions» records `source», `ocrMs», `matchMs», `visionMs», `thinkMs», `totalMs»; `status()» exposes p50/p90.
 
 Click handling:
 
@@ -146,7 +147,7 @@ koffi FFI to `user32.dll`, `gdi32.dll`, `kernel32.dll`; structs `POINT`, `SIZE`,
 
 ### Layered windows (`windows.js`)
 
-`LayeredWindow` registers a per-instance window class with a JS `WndProc` (koffi callback), creates a `WS_POPUP` window with `WS_EX_LAYERED | TOPMOST | TOOLWINDOW | NOACTIVATE` (+ `TRANSPARENT` for click-through), and presents a premultiplied BGRA canvas via `UpdateLayeredWindow(..., AC_SRC_ALPHA)`. Messages are pumped non-blockingly from a 50 ms `setInterval` (`PeekMessageW`), so the Node event loop is never blocked.
+`LayeredWindow` registers a per-instance window class with a JS `WndProc` (koffi callback), creates a `WS_POPUP` window with `WS_EX_LAYERED | TOPMOST | TOOLWINDOW | NOACTIVATE` (+ `TRANSPARENT` for click-through), and presents a premultiplied BGRA canvas via `UpdateLayeredWindow(..., AC_SRC_ALPHA)`. Immediately after creation both cursor and caption call `SetWindowDisplayAffinity(hwnd, 0x11)` (`WDA_EXCLUDEFROMCAPTURE`, best effort); `captureExcluded` records success, so our own GDI captures omit both overlays and cannot feed their animation back into the diff or a decision. Messages are pumped non-blockingly from a 50 ms `setInterval` (`PeekMessageW`), so the Node event loop is never blocked.
 
 ### GuideCursor (`cursor.js`)
 
@@ -208,6 +209,5 @@ Contents: a step chip (第 N 步, no total), 17 px/600 title (wraps to available
 | `helper/render.js` | Canvas + text rasterizer |
 | `helper/windows.js` | layered windows + message pump |
 | `helper/ocr-client.js` / `helper/ocr-worker.py` | OCR |
-| `client/pill.js` | DSH UI status pill |
 | `scripts/*` | setup, smoke tests, demo, syntax check |
-| `test/*` | 71 unit tests |
+| `test/*` | 75 unit tests |

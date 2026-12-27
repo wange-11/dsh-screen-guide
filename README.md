@@ -24,9 +24,10 @@ Ask "how do I install Python and add it to PATH?", "how do I fix this setting?",
 | | |
 |---|---|
 | **One live decision at a time** | No upfront multi-step plan and no invented total. Each screen state gets one fresh vision-model look at the task, current screenshot and the last few hints; it returns **one next step**, or `done` / `blocked`. The caption simply shows the step number (第 N 步) |
-| **Local grounding after the decision** | A decision may name literal on-screen text; two-stage OCR + fuzzy anchor matching turns that into coordinates in milliseconds. If OCR misses, a tight `bbox` from the same decision is kept as the target box, after one zoomed re-box. A vision fallback locates it only when there is no usable text or box |
+| **Local grounding after the decision** | A decision may name literal on-screen text; two-stage OCR + fuzzy anchor matching turns that into coordinates in milliseconds, and its `bbox` narrows candidates to nearby labels. If OCR misses, the `bbox` seeds an adaptive zoomed re-check; an unverified box is discarded, then a vision fallback locates the target |
 | **Aurora cursor** | Arrow pointer inside a conic rainbow ring (hue sweeps around the band + a rotating white glint), breathing halo, expanding ripples, orbiting four-point sparkles; three emphasis levels (the longer you stall, the faster and bolder it moves); the ring fits the anchor's bounding box (point-only anchors keep the baseline radius; arrow size is fixed) |
-| **Floating keycap caption** | Soft-shadow card with a 第 N 步 pill (no fake total), step hint, a one-line "why", keycap-style keys (`Ctrl` + `Shift` + `Esc`), raised 下一步 / 重来 / 停止 buttons; never steals focus |
+| **Floating keycap caption** | Soft-shadow card with a 第 N 步 pill (no fake total), step hint, a one-line "why", keycap-style keys (`Ctrl` + `Shift` + `Esc`), raised 下一步 / 重来 / 停止 buttons; never steals focus; it is the only guidance window |
+| **One guidance window** | The helper caption is the only on-screen guide. The old injected DSH page pill, its script and page injector are gone (the `/status` endpoint is only an idle compatibility stub for stale pages), so two duplicate 停止 buttons cannot appear |
 | **Three-level teaching hints** | L1: point + one sentence · after 6 s → L2: what you should see when done · after 14 s → L3: full walkthrough of the step |
 | **Click verification** | Lightweight left-button polling (no hooks). Only for `click` steps: clicking the target is followed ~0.4 s later by a fresh screenshot and a fresh decision that judges what actually happened. Clicking an input to focus a type step is not treated as completion |
 | **Wrong-click coaching** | Clicking elsewhere shows "that's not the target — look at the circle" and re-emphasizes the pointer. It never clicks for you |
@@ -49,7 +50,7 @@ Ask "how do I install Python and add it to PATH?", "how do I fix this setting?",
 | JPEG for a live decision / fallback (1280 wide q72) | 90–100 ms |
 | One next-step decision | One vision call on the configured model at every screen state — model and network dependent, **not included** in the local numbers above |
 
-> **Response time:** the vision call is now part of every next step. The former planner-era target (p50 ≤ 0.8 s / p90 ≤ 1.5 s for an OCR-only transition) no longer describes the full path and is withdrawn. A thinking caption appears before every call ("正在看屏幕，想下一步" / "看到新界面，正在想下一步"). Pick a fast image-capable model via `provider` / `model` / `reasoningEffort` and use local OCR to keep the post-decision part short. A boxed decision adds one zoomed re-check; a vision fallback adds one locating call plus its re-check.
+> **Response time:** the vision call is now part of every next step. The former planner-era target (p50 ≤ 0.8 s / p90 ≤ 1.5 s for an OCR-only transition) no longer describes the full path and is withdrawn. A thinking caption appears before every call ("正在看屏幕，想下一步" / "看到新界面，正在想下一步"). Pick a fast image-capable model via `provider` / `model` / `reasoningEffort` and use local OCR to keep the post-decision part short. A boxed decision adds one zoomed re-check; a vision fallback adds one locating call plus its re-check. A burst of loading animation does not start a new decision: the watcher waits until the screen has stayed quiet for `changeStableMs` (600 ms) after the last motion.
 
 ## Install
 
@@ -88,7 +89,7 @@ The chat model calls `screen_guide_start(task)`, then:
 - a **dynamic colored cursor** points at where to click and the **caption** appears at the bottom;
 - follow it — the guide looks again and decides the next single move as the screen changes;
 - stall a few seconds and the hint gets more specific; wrong clicks get a gentle nudge;
-- caption buttons 下一步 / 重来 / 停止, hotkey `Ctrl+Alt+P` (pause/resume), and a status pill in the bottom-right corner of DSH are always available.
+- caption buttons 下一步 / 重来 / 停止 and hotkey `Ctrl+Alt+P` (pause/resume) are the controls; the native helper caption is the only guidance window.
 
 ### Tools exposed to the chat model
 
@@ -111,7 +112,8 @@ Edit the `config:` block of `dsh-screen-guide` in `cordis.patch.yml` (all keys o
 | `watchIntervalMs` | `140` | Change-detection poll interval |
 | `changeThreshold` | `0.006` | Luminance delta that triggers a fresh look at the screen |
 | `settleMs` / `retrySettleMs` | `120` / `220` | Settle wait after change / retry gap when nothing was found |
-| `suppressMs` | `320` | Ignore change detection right after our own overlay updates |
+| `changeStableMs` | `600` | How long the screen must stay quiet after motion before a screen-change decision starts (0–5000); loading motion resets the wait instead of spawning repeated decisions |
+| `suppressMs` | `320` | Ignore change detection right after our own overlay updates (both overlay windows are capture-excluded too) |
 | `idleSkipMs` | `2500` | Skip screen reads while the user has been idle this long |
 | `idleProbeMs` | `1500` | While idle, still re-check the screen this often (catches input-free changes) |
 | `escalateMs` / `escalate2Ms` | `6000` / `14000` | Hint escalation times |
@@ -130,7 +132,7 @@ Environment: `SSG_DATA_DIR` (data dir, default `~/.dsh-screen-guide`), `SSG_PYTH
 
 ```
 DSH host process (Cordis plugin, lib/)
-  index.js   tools + routes + UI pill injection
+  index.js   tools + routes
   engine.js  GuideEngine state machine
      start : caption → capture → THINK once from this screenshot → only this next step
      watch : every 140 ms ask helper "did the screen change?"
@@ -141,7 +143,7 @@ DSH host process (Cordis plugin, lib/)
   text.js anchor matching · prompts.js live decision/fallback prompts + JSON repair
   vision-refine.js 3× crop re-box · cursor-size.js bbox → ring radius · llm.js host vision access
         │ JSON-lines over stdio                          │ HTTP /dsh-screen-guide/*
-  helper/ (Node + koffi, no compiler needed)              client/pill.js status pill
+  helper/ (Node + koffi, no compiler needed)
      capture.js  virtual-desktop BitBlt + 40×24 fingerprint + idle fast path
      cursor.js   GuideCursor: aurora conic ring, glint, ripples, sparkles
      caption.js  CaptionWindow: shadow card, 第 N 步 pill, keycaps, buttons
@@ -154,10 +156,10 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 ### Where the time goes
 
 1. **One small question per screen state** — before every step the model gets the task, the latest screenshot and at most six earlier hints. It must answer with one next move (or `done` / `blocked`); a short answer is capped at 1,400 tokens. The answer is not a plan for later screens, which have not happened yet.
-2. **Ground the answer locally** — when the answer names literal on-screen text, two-stage OCR finds it by containment + bigram Dice (tolerates spaced CJK, punctuation, single-char misreads) in 1–3 ms. With no OCR hit, a tight `bbox` from the same decision is kept (after one 3× zoomed re-box). Only then does a separate locating vision call run, if enabled.
+2. **Ground the answer locally** — when the answer names literal on-screen text, two-stage OCR finds it by containment + bigram Dice (tolerates spaced CJK, punctuation, single-char misreads) in 1–3 ms; the decision’s `bbox` filters candidates to labels near it. Without an OCR hit, that `bbox` seeds a 2–3× zoomed re-check on an adaptive 360–960×240–600 crop. Only a successful re-box becomes the anchor; a failed one is discarded and a separate full-frame locating vision call runs, if enabled.
 3. **Two-stage OCR** — foreground window crop first (~130 ms), full screen only if needed (~330 ms).
 4. **Idle skip with a heartbeat** — `GetLastInputInfo`; no input for 2.5 s → skip most screen reads, but still run one real diff every `idleProbeMs` (1.5 s), so an app that opens on its own is noticed.
-5. **Own overlay never trips the detector** — after drawing, the current screen becomes the diff baseline and changes are briefly suppressed.
+5. **Own overlay never trips the detector** — both layered windows call `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so the cursor and caption are absent from our own captures; after drawing, the current screen also becomes the diff baseline and changes are briefly suppressed.
 6. **Precomputation** — cursor distance field, conic-angle table and arrow SDF masks are computed once per fitted radius (2.6 ms/frame p50 at the base radius); caption frames are cached per content and the soft shadow is cached per geometry.
 7. **Warm-up** — the helper spawns the OCR worker on init, so the first OCR is not delayed by a cold start.
 8. **Early feedback everywhere** — every live decision shows a thinking caption before the model call starts.
@@ -172,7 +174,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · latency budget & meas
 ## Development
 
 ```bash
-npm test                        # 71 unit tests (node --test)
+npm test                        # 75 unit tests (node --test)
 npm run check                   # syntax + manifest file check
 node scripts/smoke-helper.mjs   # helper end-to-end: capture / OCR / cursor / caption
 node scripts/dev-demo.mjs       # real-screen dry run (live OCR anchors, stub decision, no API key needed)
@@ -185,7 +187,7 @@ npm run setup:ocr               # install local OCR dependencies
 - **v0.2 is Windows 10/11 only**; macOS needs its own helper (protocol and host side are decoupled).
 - Multi-monitor: capture covers the virtual desktop and cursor coordinates are virtual-screen; the caption docks on the primary monitor's work area.
 - Each screen state adds one vision-model decision. On a slow model the response time is dominated by that call; the thinking caption appears immediately and a faster image-capable model can be pinned in config.
-- Vision coordinates (0..1000) remain approximate — a `bbox` is re-checked on a 3× crop, but it is still a fallback behind OCR. OCR grounding only helps when the decision names visible text or gives a useful box.
+- Vision coordinates (0..1000) remain approximate — a decision `bbox` only narrows OCR candidates and seeds a zoomed re-check; if that re-check fails, the box is discarded and the full-frame fallback runs. OCR grounding still depends on the decision naming visible text or giving a useful box.
 - Step quality depends on the configured vision model; use one with image input (e.g. `deepseek-v4.1-flash`). There is no total step count: the guide stops when a fresh screenshot supports `done`, when it reports `blocked`, or when you stop it.
 - Roadmap: optional input hooks for exact completion detection, replay/learning reports, voice narration, multi-monitor caption, marketplace listing.
 

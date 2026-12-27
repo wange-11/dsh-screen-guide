@@ -122,6 +122,7 @@ function makeEngine({ helper, llm, config = {} }) {
     settleMs: 0,
     retrySettleMs: 0,
     suppressMs: 0,
+    changeStableMs: 0,
     escalateMs: 60000,
     escalate2Ms: 120000,
     changeThreshold: 0.006,
@@ -253,6 +254,25 @@ test('idle fast-path still probes for input-free screen changes', async (t) => {
   assert.ok(helper.calls.some(([cmd, args]) => cmd === 'capture-diff' && !args.idleSkipMs && !args.reset))
 })
 
+test('loading motion is decided only after the screen stays quiet', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = SCREEN1
+  const llm = new FakeLLM(DECISIONS)
+  const engine = makeEngine({ helper, llm, config: { changeStableMs: 400 } })
+  t.after(() => engine.dispose())
+
+  await engine.start({ task: '安装 Python' })
+  helper.state.lines = SCREEN2
+  helper.state.diff = 0.08 // a page still loading/laying out
+  await sleep(260)
+  assert.equal(thinkCalls(llm).length, 1) // motion alone must not call the model
+  helper.state.diff = 0 // layout settles
+  assert.equal(await waitFor(() => thinkCalls(llm).length >= 2), true)
+  assert.equal(await waitFor(() => engine.status().stepIndex === 1), true)
+  await sleep(180)
+  assert.equal(thinkCalls(llm).length, 2) // one quiet transition, not a loop
+})
+
 test('vision fallback locates the decision when OCR has no matching text', async (t) => {
   const helper = new FakeHelper()
   helper.state.lines = [mkLine('Welcome', 100, 100, 200, 30)]
@@ -329,6 +349,47 @@ test('a boxed decision anchor is re-boxed on a 3x crop before it is shown', asyn
   assert.equal(st.latency.transitions[0].source, 'vision')
   assert.equal(helper.lastOverlay().radius, 36)
   assert.equal(st.current.cursorRadius, 36)
+})
+
+test('a decision box filters OCR hits and a failed refine falls through to the full-frame fallback', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = [
+    mkLine('Microsoft Edge', 100, 1200, 200, 30),
+    mkLine('Welcome', 100, 100, 200, 30),
+  ]
+  const wide = stepDecision({
+    goal: '在地址栏输入官网', hint: '在窗口顶部的地址栏输入官网地址', why: '', action: 'type', keys: ['Enter'], typeText: 'https://www.autodesk.com.cn',
+    anchor: { text: 'Microsoft Edge', near: '', bbox: [50, 10, 950, 40] },
+    fallback: '窗口顶部的地址栏', expect: '',
+  }, 'Microsoft Edge')
+  const llm = new FakeLLM(wide, { found: true, x: 500, y: 500, label: 'Microsoft Edge', confidence: 0.8 })
+  const valid = solidJpegBase64()
+  const originalCall = helper.call.bind(helper)
+  helper.call = async (cmd, args = {}) => {
+    const r = await originalCall(cmd, args)
+    return cmd === 'capture-frame' && args.jpeg ? { ...r, jpeg: valid, jpegWidth: 1280, jpegHeight: 800 } : r
+  }
+  const engine = makeEngine({ helper, llm })
+  t.after(() => engine.dispose())
+
+  const r = await engine.start({ task: '打开 Edge' })
+  assert.equal(r.ok, true)
+  assert.equal(r.grounded, true)
+  // OCR had an exact label far outside the predicted box: it must be ignored.
+  // The 2304px-wide box gets a 960x240 crop at 2x (1920x480); its refine is
+  // not found, so the bad box is discarded and the full-frame fallback runs.
+  assert.deepEqual(llm.calls.map((c) => c.tag), ['think', 'refine', 'fallback'])
+  const refine = llm.calls[1]
+  assert.ok(refine.prompt.includes('2 倍'))
+  const crop = jpeg.decode(Buffer.from(refine.jpegBase64, 'base64'), { useTArray: true })
+  assert.equal(crop.width, 1920)
+  assert.equal(crop.height, 480)
+  const st = engine.status()
+  assert.equal(st.current.anchor.x, 1280)
+  assert.equal(st.current.anchor.y, 800)
+  assert.equal(st.current.anchor.source, 'vision')
+  assert.equal(helper.lastOverlay().x, 1280)
+  assert.equal(st.latency.transitions[0].source, 'vision')
 })
 
 test('cursor radius follows the anchored target and the helper DPI scale', async (t) => {

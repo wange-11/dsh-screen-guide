@@ -139,6 +139,16 @@ test('findAnchor uses the near hint as a tie-breaker', () => {
   assert.ok(m.nearScore >= 0.9)
 })
 
+test('findAnchor confines a decision bbox to nearby duplicate labels', () => {
+  const topLeft = line('Microsoft Edge', 100, 100, 160, 30, [{ text: 'Microsoft Edge', x: 100, y: 100, w: 160, h: 30 }])
+  const taskbar = line('Microsoft Edge', 1100, 1540, 160, 30, [{ text: 'Microsoft Edge', x: 1100, y: 1540, w: 160, h: 30 }])
+  const expectedRect = { x: 1100, y: 1540, w: 160, h: 30 }
+  const m = findAnchor({ text: 'Microsoft Edge' }, [topLeft, taskbar], { threshold: 0.6, expectedRect })
+  assert.ok(m)
+  assert.equal(m.x, 1180) // the taskbar copy inside the predicted box
+  assert.equal(findAnchor({ text: 'Microsoft Edge' }, [topLeft], { threshold: 0.6, expectedRect }), null)
+})
+
 test('findAnchor returns null when nothing matches', () => {
   const m = findAnchor({ text: 'Advanced Options' }, setupScreen, { threshold: 0.6 })
   assert.equal(m, null)

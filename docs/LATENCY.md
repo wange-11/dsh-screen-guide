@@ -1,6 +1,6 @@
 # Latency budget & measurements
 
-Since 0.2.8 there is **no upfront plan**. Every screen state asks the configured vision model for one next step (or `done` / `blocked`) and the guide shows only that step. Planning latency is therefore part of **every** transition, not a one-time start cost.
+Since 0.2.8 there is **no upfront plan**. Every screen state asks the configured vision model for one next step (or `done` / `blocked`) and the guide shows only that step. Planning latency is therefore part of **every** transition, not a one-time start cost. Since 0.2.9 the watcher first waits for the screen to stay quiet for `changeStableMs` (600 ms), so a page load cannot chain decisions.
 
 The former targets (first plan 1–2 s; OCR-only interface transition p50 ≤ 0.8 s, p90 ≤ 1.5 s) were measured for a design whose watch loop compared precomputed anchors without calling a model. They are withdrawn for the full live path. What still holds: the UI shows a thinking caption before the vision call, local work after the answer is short, and the numbers below are the local part only.
 
@@ -16,12 +16,12 @@ task + screenshot ──▶ DECISION call (one step, up to 1400 tokens) ──�
                               ▼
                     cursor + caption (第 N 步, no total)
 
-screen change ─▶ settle ─▶ fresh screenshot + 1280 JPEG ─▶ DECISION call again
+screen change ─▶ quiet for changeStableMs ─▶ settle ─▶ fresh screenshot + 1280 JPEG ─▶ DECISION call again
 verified click ─▶ 380 ms ─▶ fresh screenshot ─▶ DECISION call (reason 'click')
 下一步 / 重来 ─▶ fresh screenshot ─▶ DECISION call (append / replace current step)
 ```
 
-No next-anchor comparison exists any more: a change always gets a fresh look. `done` and `blocked` are also decisions, not a length check against a plan. The decision prompt carries the task, latest screenshot, up to six earlier prompt strings and a reason cue; it never asks for a step total.
+No next-anchor comparison exists any more: a settled change always gets a fresh look. A burst of loading or animation motion does not enter this path: each threshold-crossing tick only updates `_lastMotionAt` (logging `change-pending` once), and one `change-stable` decision starts after 600 ms without another diff above threshold. Both layered windows also use `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, so the cursor’s own animation never appears in the fingerprint or the screenshot. `done` and `blocked` are also decisions, not a length check against a plan. The decision prompt carries the task, latest screenshot, up to six earlier prompt strings and a reason cue; it never asks for a step total.
 
 ## Measured local numbers
 
@@ -38,7 +38,7 @@ Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), D
 | Anchor match (`findAnchor`, ~50 lines) | 1–3 ms | pure JS |
 | Aurora GuideCursor render (304×304 at base 44; up to 558×558) | **p50 2.6 ms / frame at base 44** (avg 2.7, p90 3.2; 120 frames); radius sweep: 60 → 4.5 ms, 80 → 7.0 ms, 96 → 9.3 ms | 30 fps timer; fitted arrays cached per radius |
 | Caption compose | **~45 ms cold** (first shadow build), **10–16 ms** new step, **~0.1 ms** cached | shadow cached per geometry (≤4), frames (≤24), GDI glyph masks cached |
-| JPEG encode 1280×800 q72 | 90–100 ms | every live decision and fallback; a boxed answer adds a 360×240 crop at 3× for the refine pass |
+| JPEG encode 1280×800 q72 | 90–100 ms | every live decision and fallback; a boxed answer adds an adaptive 360–960×240–600 crop at 2× or 3× for the refine pass |
 | **Local remainder after a live decision**, OCR path | **p50 222 ms · p90 252 ms** (3 transitions: 222 / 252 / 213 ms; 0.2.0-era `dev-demo`, **stub decision = 0 ms**) | does NOT include the vision answer; the real 0.2.8 path adds the decision call plus JPEG encode before grounding |
 | **A live next-step decision** | **model dependent** | one vision call per screen state: image upload, prefill, decode; depends on route/model, load and `reasoningEffort` (default `low`). No fixed guarantee is claimed |
 | Decision bbox refine | one extra vision call | only if the step has a valid bbox and OCR did not ground its text |
@@ -61,10 +61,10 @@ Before the local remainder, a screen change also pays the 140 ms watch interval 
 ## Optimizations for the local half
 
 1. **One small question each time** — no 3–8 step upfront plan. Each decision sees the latest screenshot, the task, the current app/foreground and at most six earlier prompts; the reply is one step (`status: step|done|blocked`), capped at 1,400 tokens. A retry replaces the current history item instead of growing it.
-2. **Ground locally after the answer** — a literal on-screen control text becomes coordinates with two-stage OCR and `findAnchor` in 1–3 ms. If OCR misses, a tight decision `bbox` becomes the anchor directly (no extra locator call) and gets one 3× zoomed re-check; the separate vision fallback runs only if both text and box fail.
+2. **Ground locally after the answer** — a literal on-screen control text becomes coordinates with two-stage OCR and `findAnchor` in 1–3 ms; a decision `bbox` is a spatial prior that keeps OCR candidates near the named text. If OCR misses, that `bbox` is only a candidate: a 2–3× zoomed re-check on an adaptive 360–960×240–600 crop must re-box it. A failed or unverified box is discarded (never shown), and the separate full-frame vision fallback runs if enabled.
 3. **Two-stage OCR** — crop to the foreground window first (≈130 ms, less clutter); full frame only when the crop yields nothing.
 4. **Idle fast path + probe** — `GetLastInputInfo`: after `idleSkipMs` (2.5 s) most ticks skip the full capture/diff, but one real `capture-diff` still runs every `idleProbeMs` (1.5 s) so input-free window changes are found.
-5. **Self-overlay immunity** — after caption/cursor updates the helper re-baselines `capture-diff` (`reset:true`) and changes are ignored for `suppressMs` (320 ms); `_mutating` keeps watch ticks from racing an overlay update.
+5. **Self-overlay immunity** — both overlay windows use `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so GDI captures do not see the cursor or caption. After an update the helper also re-baselines `capture-diff` (`reset:true`), changes are ignored for `suppressMs` (320 ms), and `_mutating` keeps ticks from racing an overlay update.
 6. **Precomputation** — cursor fields, conic-angle table and masks are built once per fitted radius; caption frames, shadow and glyph masks are cached.
 7. **Warm-up** — helper `init` starts the Python OCR worker, avoiding the first ~0.8–1.5 s import cost.
 8. **Cheap sensing** — 40×24 HALFTONE fingerprint (mean luminance delta), threshold 0.006. It is above idle noise (0.0002–0.0004) and below a small popup's delta (0.011–0.016); at 0.02 such popups were missed.
@@ -86,6 +86,7 @@ node scripts/smoke-helper.mjs     # helper protocol + timings (capture / OCR / J
 |---|---|
 | `watchIntervalMs` (140) | lower → faster change detection, more CPU while active |
 | `settleMs` (120) | lower → faster, but may capture mid-animation (retry uses `retrySettleMs` 220) |
+| `changeStableMs` (600) | motion must be quiet this long before one screen-change decision; a page load resets the wait instead of triggering a call per tick (0–5000, tests use 0) |
 | `changeThreshold` (0.006) | lower → catches smaller changes (checkbox tick, popup), more false positives |
 | `idleSkipMs` (2500) | higher → more idle skipping; lower → catches animation-driven changes sooner |
 | `idleProbeMs` (1500) | maximal delay before an input-free screen change is noticed |

@@ -40,7 +40,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const mustExist = [
   pkg.main,
   pkg.dsh && pkg.dsh.bundle && pkg.dsh.bundle.patch,
-  'helper/index.js', 'helper/ocr-worker.py', 'client/pill.js',
+  'helper/index.js', 'helper/ocr-worker.py',
   'README.md', 'README.zh.md', 'LICENSE', 'CHANGELOG.md',
   'docs/ARCHITECTURE.md', 'docs/LATENCY.md',
 ]

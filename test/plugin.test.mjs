@@ -81,7 +81,7 @@ function callRoute(handler, { method = 'GET', headers = {}, body = null } = {}) 
   })
 }
 
-test('apply registers tools, routes and the UI pill injector', async (t) => {
+test('apply registers tools and routes without the old page pill injector', async (t) => {
   const ctx = mockCtx()
   const cleanup = apply(ctx, { accent: '#22c55e', ringRadius: 50 })
   t.after(() => { try { cleanup() } catch { /* ignore */ } })
@@ -101,19 +101,14 @@ test('apply registers tools, routes and the UI pill injector', async (t) => {
   assert.ok(ctx.routes.has('/dsh-screen-guide/status'))
   assert.ok(ctx.routes.has('/dsh-screen-guide/settings'))
   assert.ok(ctx.routes.has('/dsh-screen-guide/control'))
-  assert.ok(ctx.routes.has('/dsh-screen-guide/pill.js'))
   assert.ok(ctx.routes.has('/dsh-screen-guide/health'))
+  assert.equal(ctx.routes.has('/dsh-screen-guide/pill.js'), false)
 
-  // index-inject hook adds exactly one script row, idempotently
-  const table = []
-  for (const fn of ctx.listeners['webserver/index-inject'] || []) fn(table)
-  for (const fn of ctx.listeners['webserver/index-inject'] || []) fn(table)
-  assert.equal(table.length, 1)
-  assert.equal(table[0].kind, 'script')
-  assert.ok(table[0].text.includes('/dsh-screen-guide/pill.js'))
+  // One native caption window only: no browser-injected page pill.
+  assert.equal((ctx.listeners['webserver/index-inject'] || []).length, 0)
 })
 
-test('status route reports an idle engine and pill.js is served', async (t) => {
+test('status route is a retired idle stub so an already-loaded page pill hides itself', async (t) => {
   const ctx = mockCtx()
   const cleanup = apply(ctx, {})
   t.after(() => { try { cleanup() } catch { /* ignore */ } })
@@ -123,12 +118,9 @@ test('status route reports an idle engine and pill.js is served', async (t) => {
   const json = JSON.parse(res.payload)
   assert.equal(json.ok, true)
   assert.equal(json.state, 'idle')
-  assert.equal(json.config.accent, '#ff5a1f')
-
-  const pill = await callRoute(ctx.routes.get('/dsh-screen-guide/pill.js'))
-  assert.equal(pill.status, 200)
-  assert.ok(pill.payload.includes('/dsh-screen-guide/status'))
-  assert.ok(pill.payload.includes('__dshScreenGuidePill'))
+  assert.equal(json.retired, true)
+  assert.equal(json.config, undefined)
+  assert.equal(ctx.routes.get('/dsh-screen-guide/pill.js'), undefined)
 })
 
 test('settings route enforces origin, content type and whitelist', async (t) => {
@@ -194,7 +186,7 @@ test('cleanup unregisters tools and routes', async (t) => {
   const ctx = mockCtx()
   const cleanup = apply(ctx, {})
   assert.equal(ctx.registeredTools.length, 4)
-  assert.ok(ctx.routes.size >= 5)
+  assert.equal(ctx.routes.size, 4)
   cleanup()
   assert.equal(ctx.registeredTools.length, 0)
   assert.equal(ctx.routes.size, 0)
@@ -207,8 +199,8 @@ test('re-applying the plugin retires the previous instance without a dispose hoo
   const cleanup2 = apply(ctx, {})
   t.after(() => { try { cleanup2() } catch { /* ignore */ } })
   assert.equal(ctx.registeredTools.length, 4)
-  assert.equal(ctx.routes.size, 5)
-  assert.equal(ctx.listeners['webserver/index-inject'].length, 1)
+  assert.equal(ctx.routes.size, 4)
+  assert.equal((ctx.listeners['webserver/index-inject'] || []).length, 0)
   cleanup2()
   assert.equal(ctx.registeredTools.length, 0)
   assert.equal(ctx.routes.size, 0)
@@ -222,7 +214,7 @@ test('a stale duplicate route left by a skipped dispose is replaced', (t) => {
   const cleanup = apply(ctx, {})
   t.after(() => { try { cleanup() } catch { /* ignore */ } })
   assert.notEqual(ctx.routes.get('/dsh-screen-guide/status'), stale.handler)
-  assert.equal(ctx.routes.size, 5)
+  assert.equal(ctx.routes.size, 4)
   cleanup()
   assert.equal(ctx.routes.size, 0)
 })

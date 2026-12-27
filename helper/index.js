@@ -19,7 +19,7 @@ import { pumpMessages, initDpi } from './windows.js'
 import { OcrClient, defaultDataDir } from './ocr-client.js'
 import * as w from './win32.js'
 
-const VERSION = '0.2.8'
+const VERSION = '0.2.9'
 
 let capturer = null
 let cursor = null

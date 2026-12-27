@@ -1,8 +1,10 @@
 # Latency budget & measurements
 
-Since 0.2.8 there is **no upfront plan**. Every screen state asks the configured vision model for one next step (or `done` / `blocked`) and the guide shows only that step. Planning latency is therefore part of **every** transition, not a one-time start cost. Since 0.2.9 the watcher first waits for the screen to stay quiet for `changeStableMs` (600 ms), so a page load cannot chain decisions.
+Since 0.2.8 there is **no upfront plan**. Every screen state asks the configured vision model for one next step (or `done` / `blocked`) and the guide shows only that step. Planning latency is therefore part of **every** transition, not a one-time start cost. Since 0.2.9 the watcher first waits for the screen to stay quiet for `changeStableMs` (600 ms), so a page load cannot chain decisions. Since 0.2.10 a confident decision box skips the extra zoom call, and the decided hint appears while its anchor is still being located.
 
 The former targets (first plan 1–2 s; OCR-only interface transition p50 ≤ 0.8 s, p90 ≤ 1.5 s) were measured for a design whose watch loop compared precomputed anchors without calling a model. They are withdrawn for the full live path. What still holds: the UI shows a thinking caption before the vision call, local work after the answer is short, and the numbers below are the local part only.
+
+**0.2.10 speed changes (structural, not live-benchmarked).** After an OCR miss, a decision bbox with declared `anchor.confidence` ≥ 0.85 becomes the anchor directly: the zoomed `refine` model call is skipped. Lower or missing confidence still takes that call. After the decision, the hint caption (same hint, chip `第 N 步 · 找位置中`, no buttons yet) is shown before OCR / refinement / fallback finishes, so the readable instruction no longer waits for local grounding; `transitions[].hintMs` measures that time to first hint. The decision prompt also tells the model to think briefly and fill `anchor.confidence`; it is 2,098 chars versus 1,910 before, so no prompt-size saving is claimed. This release has no live-model timing run and claims no millisecond speedup: the model round-trip wins/loses by one call for confident boxes, and the hint feedback improves perceived latency on every decision.
 
 ## Live loop
 
@@ -11,7 +13,7 @@ task + screenshot ──▶ DECISION call (one step, up to 1400 tokens) ──�
                               │  status step / done / blocked        │
                               ▼                                      ▼
                      ground the ONE step:                  finish with message
-              OCR text → OCR miss + decision bbox → 3× refine → vision fallback
+              OCR text → OCR miss + decision bbox (confidence ≥ 0.85: use) → lower-confidence 3× refine → vision fallback
                               │
                               ▼
                     cursor + caption (第 N 步, no total)
@@ -41,7 +43,8 @@ Environment: Windows 11, 2560×1600 physical @150% DPI (per-monitor-v2 aware), D
 | JPEG encode 1280×800 q72 | 90–100 ms | every live decision and fallback; a boxed answer adds an adaptive 360–960×240–600 crop at 2× or 3× for the refine pass |
 | **Local remainder after a live decision**, OCR path | **p50 222 ms · p90 252 ms** (3 transitions: 222 / 252 / 213 ms; 0.2.0-era `dev-demo`, **stub decision = 0 ms**) | does NOT include the vision answer; the real 0.2.8 path adds the decision call plus JPEG encode before grounding |
 | **A live next-step decision** | **model dependent** | one vision call per screen state: image upload, prefill, decode; depends on route/model, load and `reasoningEffort` (default `low`). No fixed guarantee is claimed |
-| Decision bbox refine | one extra vision call | only if the step has a valid bbox and OCR did not ground its text |
+| Decision bbox refine | one extra vision call | only if the step has a valid bbox, OCR did not ground its text, and declared confidence is below 0.85 |
+| High-confidence decision bbox | **no extra call** | after an OCR miss, `anchor.confidence` ≥ 0.85 uses the bbox directly (0.2.10) |
 | Vision fallback | one extra vision call + optional refine | only when OCR text and the decision bbox both produced no anchor and `fallbackToVision` is on |
 
 > Honest caveat: all end-to-end transition figures from 0.2.0 used a stub planner (0 ms). The new unit tests also use stub decisions. Those numbers describe the local pipeline, not a real round-trip. A live timing is one decision call + JPEG encode + local grounding above; the immediate thinking caption is the UI's feedback while the call is in flight.
@@ -61,14 +64,14 @@ Before the local remainder, a screen change also pays the 140 ms watch interval 
 ## Optimizations for the local half
 
 1. **One small question each time** — no 3–8 step upfront plan. Each decision sees the latest screenshot, the task, the current app/foreground and at most six earlier prompts; the reply is one step (`status: step|done|blocked`), capped at 1,400 tokens. A retry replaces the current history item instead of growing it.
-2. **Ground locally after the answer** — a literal on-screen control text becomes coordinates with two-stage OCR and `findAnchor` in 1–3 ms; a decision `bbox` is a spatial prior that keeps OCR candidates near the named text. If OCR misses, that `bbox` is only a candidate: a 2–3× zoomed re-check on an adaptive 360–960×240–600 crop must re-box it. A failed or unverified box is discarded (never shown), and the separate full-frame vision fallback runs if enabled.
+2. **Ground locally after the answer** — a literal on-screen control text becomes coordinates with two-stage OCR and `findAnchor` in 1–3 ms; a decision `bbox` is a spatial prior that keeps OCR candidates near the named text. If OCR misses, a bbox with declared confidence ≥ 0.85 becomes the anchor directly. A lower-confidence bbox is only a candidate: a 2–3× zoomed re-check on an adaptive 360–960×240–600 crop must re-box it. A failed or unverified box is discarded (never shown), and the separate full-frame vision fallback runs if enabled. (Degraded-confidence check: confidence is the model's own estimate, not a calibrated guarantee.)
 3. **Two-stage OCR** — crop to the foreground window first (≈130 ms, less clutter); full frame only when the crop yields nothing.
 4. **Idle fast path + probe** — `GetLastInputInfo`: after `idleSkipMs` (2.5 s) most ticks skip the full capture/diff, but one real `capture-diff` still runs every `idleProbeMs` (1.5 s) so input-free window changes are found.
 5. **Self-overlay immunity** — both overlay windows use `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so GDI captures do not see the cursor or caption. After an update the helper also re-baselines `capture-diff` (`reset:true`), changes are ignored for `suppressMs` (320 ms), and `_mutating` keeps ticks from racing an overlay update.
 6. **Precomputation** — cursor fields, conic-angle table and masks are built once per fitted radius; caption frames, shadow and glyph masks are cached.
 7. **Warm-up** — helper `init` starts the Python OCR worker, avoiding the first ~0.8–1.5 s import cost.
 8. **Cheap sensing** — 40×24 HALFTONE fingerprint (mean luminance delta), threshold 0.006. It is above idle noise (0.0002–0.0004) and below a small popup's delta (0.011–0.016); at 0.02 such popups were missed.
-9. **Early feedback** — immediate caption for `start` ('正在看屏幕，想下一步'), after a change settles and the new frame is captured ('看到新界面，正在想下一步'), before a verify call ('看到你点了，正在看下一步') and before next/retry calls. Fallback/refine also run under a thinking caption.
+9. **Early feedback** — immediate caption for `start` ('正在看屏幕，想下一步'), after a change settles and the new frame is captured ('看到新界面，正在想下一步'), before a verify call ('看到你点了，正在看下一步') and before next/retry calls. After a step is decided, its hint is shown immediately with chip `第 N 步 · 找位置中` while local grounding (including any refine/fallback call) runs; the normal card replaces it when the anchor is ready.
 
 ## Reproduce
 

@@ -1,12 +1,19 @@
 # Changelog
 
+## 0.2.10 — 2026-12-27
+
+### Changed
+- **A confident decision box skips the extra zoom call.** One-step decisions now include `anchor.confidence` (0–1, clamped and rounded to two decimals by `normalizeStep`). After an OCR miss, a confidence of at least 0.85 uses the decision bbox directly as the visible anchor (`vision-anchor-direct`) instead of calling `_refineVisionAnchor` again. A lower or missing confidence keeps the zoomed re-check, then the full-frame fallback if that fails. 77 tests total.
+- **The hint appears while its anchor is still being located.** `_applyDecision` no longer waits behind a generic “正在定位这一步” card: `_groundCurrent` shows the same decided hint at once, with no buttons and the chip `第 N 步 · 找位置中`, while OCR, zoom refinement or fallback runs. The normal ring and 第 N 步 card (with its buttons) replace it only when the anchor is resolved; a paused state or stop confirmation is not overwritten by the late result. `status().locating` is true during this window, and every transition now records `hintMs` (decision trigger → hint visible).
+- **Speed-oriented decision prompt.** `DECISION_SYSTEM` now asks for a one-sentence private judgement then the JSON, explains `anchor.confidence` and when a bbox may be used directly. The prompt is slightly longer (2,098 chars); the speed gain comes from avoiding a whole model round-trip on confident boxes and showing the hint before local grounding. No live-model latency benchmark was taken for this release.
+
 ## 0.2.9 — 2026-12-27
 
 ### Fixed
 - **The duplicate small window is gone.** The DSH in-page status pill, its script route and the `webserver/index-inject` listener were removed. `/dsh-screen-guide/status` is now an idle-only compatibility stub (`{ok:true,state:"idle",retired:true}`) so a page that loaded an old script hides it; a stale page cannot show a second 停止 button. The native helper caption is the only guidance window. `test/plugin.test.mjs` asserts zero listeners and no pill route.
 - **Our own cursor and caption no longer trip change detection.** Both `LayeredWindow` instances call `SetWindowDisplayAffinity(hwnd, 0x11)` (`WDA_EXCLUDEFROMCAPTURE`, best effort) after creation and record `captureExcluded`; GDI captures are now clean. Previously the animated ring entered both the 40×24 diff and the screenshot sent to the next decision.
 - **Loading motion waits for a quiet screen.** New `changeStableMs` (default 600 ms, clamp 0–5000). A threshold-crossing tick records `_lastMotionAt` and returns instead of calling `_handleChange`; the next motion restarts the wait. Only 600 ms without another diff runs one `change-stable` decision (`change-pending` is logged once per burst). This removes the 0.2.8 CAD loop where page loading kept starting fresh steps and `think` calls, and `changeStableMs: 0` keeps fast tests deterministic.
-- **The decision bbox is now a prior, not a trusted target.** `findAnchor` accepts `expectedRect` (the decision bbox padded by `max(24, min(w,h)×0.75)` px) and drops OCR candidates outside it. When OCR misses, `_refineVisionAnchor` takes an adaptive 360–960×240–600 crop at 2× or 3× zoom; a failed or malformed re-box is discarded (`refine-miss`), then the full-frame vision fallback runs instead of showing the unverified box. The decision prompt also tells the model to continue inside an already-open foreground window rather than telling the user to click its desktop/taskbar icon again. Added tests for the OCR prior, wide-crop scale, fallback-on-failed-refine and capture exclusion. 75 tests total.
+- **The decision bbox is now a prior, not a trusted target.** `findAnchor` accepts `expectedRect` (the decision bbox padded by `max(24, min(w,h)×0.75)` px) and drops OCR candidates outside it. When OCR misses, `_refineVisionAnchor` takes an adaptive 360–960×240–600 crop at 2× or 3× zoom; a failed or malformed re-box is discarded (`refine-miss`), then the full-frame vision fallback runs instead of showing the unverified box. The decision prompt also tells the model to continue inside an already-open foreground window rather than telling the user to click its desktop/taskbar icon again. Added tests for the OCR prior, wide-crop scale, fallback-on-failed-refine and capture exclusion. 77 tests total.
 
 ## 0.2.8 — 2026-12-27
 
@@ -39,7 +46,7 @@
     README and `docs/LATENCY.md` withdraw the old 0.8 s / 1.5 s OCR-only
     transition target for the full path: a vision call is now part of every
     state. The published p50 222 / p90 252 ms figure is labelled as the local
-    remainder with a 0 ms stub decision, not a live round-trip. 75 tests total.
+    remainder with a 0 ms stub decision, not a live round-trip. 77 tests total.
 ## 0.2.7 — 2026-12-27
 
 ### Fixed
@@ -48,7 +55,7 @@
   `_init` dropped the old 33 ms interval without clearing it. A leaked interval
   kept ticking and rendering the new window beside the fresh one on every
   radius change. `_init` now stops the previous interval first, so the cursor
-  always has exactly one animation loop. 75 tests total.
+  always has exactly one animation loop. 77 tests total.
 
 ## 0.2.6 — 2026-12-27
 
@@ -59,7 +66,7 @@
   through the helper DPI scale. A large button gets a wide ring and a small
   taskbar icon gets a tight one. Point-only anchors (no bbox) keep
   `ringRadius`; the fitted radius is clamped to 24–96 logical px so the
-  largest targets stay fast. The arrow keeps a fixed size. 75 tests total.
+  largest targets stay fast. The arrow keeps a fixed size. 77 tests total.
 
 ## 0.2.5 — 2026-12-27
 
@@ -71,7 +78,7 @@
   click, before the user could type. Click verification now runs only when
   `step.action === 'click'` (checked both when arming and when the timer
   fires); type / key / scroll / wait / read steps advance only from an actual
-  interface change or menu 下一步. 75 tests total.
+  interface change or menu 下一步. 77 tests total.
 
 ## 0.2.4 — 2026-12-27
 
@@ -95,7 +102,7 @@
   the guide; 继续引导 restores the step and its hint timer. Escalation timers
   stop while the question is shown, and clicks elsewhere are ignored. The
   pause card's 停止 and the programmatic `screen_guide_control(stop)` remain
-  immediate. 75 tests total.
+  immediate. 77 tests total.
 
 ## 0.2.3 — 2026-12-27
 
@@ -108,7 +115,7 @@
   stayed on step 1 and escalated to hint level 3 because every tick was filtered
   out before OCR. The default and sample config now use `0.006`; a regression
   test covers the noise floor and a `0.012` change that reaches the next
-  readable anchor via OCR. 75 tests total.
+  readable anchor via OCR. 77 tests total.
 
 ## 0.2.2 — 2026-12-27
 

@@ -304,7 +304,7 @@ test('a boxed decision anchor is re-boxed on a 3x crop before it is shown', asyn
   helper.state.lines = [mkLine('Welcome', 100, 100, 200, 30)]
   const dBox = stepDecision({
     goal: '打开 Edge', hint: '点任务栏中的 Edge', why: '', action: 'click', keys: [], typeText: '',
-    anchor: { text: 'Microsoft Edge', near: '', bbox: [300, 600, 340, 640] },
+    anchor: { text: 'Microsoft Edge', near: '', bbox: [300, 600, 340, 640], confidence: 0.84 },
     fallback: '屏幕最底部任务栏的蓝绿色旋涡图标', expect: '',
   }, 'Microsoft Edge')
   const llm = new FakeLLM(dBox)
@@ -390,6 +390,92 @@ test('a decision box filters OCR hits and a failed refine falls through to the f
   assert.equal(st.current.anchor.source, 'vision')
   assert.equal(helper.lastOverlay().x, 1280)
   assert.equal(st.latency.transitions[0].source, 'vision')
+})
+
+test('a high-confidence decision box is used directly and skips the zoomed refine call', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = [mkLine('Welcome', 100, 100, 200, 30)]
+  const d = stepDecision({
+    goal: '打开 Edge', hint: '点任务栏中的 Edge', why: '', action: 'click', keys: [], typeText: '',
+    anchor: { text: 'Microsoft Edge', near: '', bbox: [300, 600, 340, 640], confidence: 0.92 },
+    fallback: '屏幕最底部任务栏的蓝绿色旋涡图标', expect: '',
+  }, 'Microsoft Edge')
+  const llm = new FakeLLM(d)
+  const engine = makeEngine({ helper, llm })
+  t.after(() => engine.dispose())
+
+  const r = await engine.start({ task: '打开 Edge' })
+  assert.equal(r.ok, true)
+  assert.equal(r.grounded, true)
+  assert.deepEqual(llm.calls.map((c) => c.tag), ['think']) // no refine round-trip
+  const st = engine.status()
+  assert.equal(st.current.anchor.x, 819)
+  assert.equal(st.current.anchor.y, 992)
+  assert.deepEqual(st.current.anchor.rect, { x: 768, y: 960, w: 102, h: 64 })
+  assert.equal(st.current.anchor.source, 'vision')
+  assert.equal(st.current.anchor.score, 0.92)
+  assert.deepEqual(st.current.anchor.text, 'Microsoft Edge')
+  assert.equal(helper.lastOverlay().x, 819)
+  assert.equal(helper.lastOverlay().y, 992)
+  assert.equal(st.latency.transitions[0].source, 'vision')
+  assert.equal(st.locating, false)
+})
+
+test('the decided hint is captioned immediately while the anchor refine is still in flight', async (t) => {
+  const helper = new FakeHelper()
+  helper.state.lines = [mkLine('Welcome', 100, 100, 200, 30)]
+  const d = stepDecision({
+    goal: '打开 Edge', hint: '点任务栏中的 Edge', why: '', action: 'click', keys: [], typeText: '',
+    anchor: { text: 'Microsoft Edge', near: '', bbox: [300, 600, 340, 640], confidence: 0.5 },
+    fallback: '屏幕最底部任务栏的蓝绿色旋涡图标', expect: '',
+  }, 'Microsoft Edge')
+  const valid = solidJpegBase64()
+  const originalCall = helper.call.bind(helper)
+  helper.call = async (cmd, args = {}) => {
+    const r = await originalCall(cmd, args)
+    return cmd === 'capture-frame' && args.jpeg ? { ...r, jpeg: valid, jpegWidth: 1280, jpegHeight: 800 } : r
+  }
+  const llm = new FakeLLM(d)
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  llm.ask = async (opts) => {
+    if (opts.tag === 'think') { llm.calls.push(opts); return { text: JSON.stringify(d), ms: 40 } }
+    if (opts.tag === 'refine') {
+      llm.calls.push(opts)
+      await gate
+      return { text: JSON.stringify({ found: true, bbox: [60, 50, 80, 70], label: 'Microsoft Edge', confidence: 0.93 }), ms: 25 }
+    }
+    throw new Error('unexpected model tag ' + opts.tag)
+  }
+  const engine = makeEngine({ helper, llm })
+  t.after(() => engine.dispose())
+
+  const starting = engine.start({ task: '打开 Edge' })
+  assert.equal(await waitFor(() => helper.lastCaption() && helper.lastCaption().chip.endsWith('找位置中')), true)
+  const early = helper.lastCaption()
+  assert.equal(early.mode, 'hint')
+  assert.equal(early.title, d.step.hint)
+  assert.deepEqual(early.buttons, [])
+  assert.equal(engine.status().locating, true)
+  assert.equal(engine.status().current.anchor, null)
+  assert.equal(helper.overlays().length, 0)
+  assert.deepEqual(llm.calls.map((c) => c.tag), ['think', 'refine'])
+  let settled = false
+  starting.then(() => { settled = true })
+  await sleep(25)
+  assert.equal(settled, false)
+
+  release()
+  const r = await starting
+  assert.equal(r.ok, true)
+  assert.equal(r.grounded, true)
+  assert.equal(engine.status().locating, false)
+  assert.equal(helper.lastCaption().chip, '第 1 步')
+  assert.equal(helper.lastCaption().title, d.step.hint)
+  assert.equal(helper.lastCaption().buttons.length, 3)
+  assert.equal(helper.lastOverlay().x, 510)
+  assert.equal(helper.lastOverlay().y, 780)
+  assert.ok(engine.status().latency.transitions[0].hintMs <= engine.status().latency.transitions[0].totalMs)
 })
 
 test('cursor radius follows the anchored target and the helper DPI scale', async (t) => {

@@ -48,6 +48,11 @@ test('normalizeStep keeps a valid anchor bbox as 0..1000 corners', () => {
   assert.deepEqual(clamped.anchor.bbox, [0, 0, 500, 500])
   const bad = normalizeStep({ hint: 'x', anchor: { text: '', bbox: [500, 200, 400, 400] } })
   assert.equal(bad.anchor.bbox, null)
+  const confident = normalizeStep({ hint: 'x', anchor: { text: 'Edge', bbox: [560, 960, 590, 990], confidence: 0.92 } })
+  assert.equal(confident.anchor.confidence, 0.92)
+  assert.equal(normalizeStep({ hint: 'x' }).anchor.confidence, null)
+  assert.equal(normalizeStep({ hint: 'x', anchor: { text: 'x', confidence: 2 } }).anchor.confidence, 1)
+  assert.equal(normalizeStep({ hint: 'x', anchor: { text: 'x', confidence: -1 } }).anchor.confidence, 0)
 })
 
 test('normalizeDecision accepts one step, done and blocked — never an upfront plan', () => {
@@ -144,6 +149,9 @@ test('decision prompts embed the task, foreground window, history and live reaso
   assert.ok(DECISION_SYSTEM.includes('纯数字'))
   assert.ok(DECISION_SYSTEM.includes('不输出 steps 数组'))
   assert.ok(DECISION_SYSTEM.includes('不要提前规划整个流程'))
+  assert.ok(DECISION_SYSTEM.includes('不要长篇推理'))
+  assert.ok(DECISION_SYSTEM.includes('anchor.confidence'))
+  assert.ok(DECISION_SYSTEM.includes('≥0.85'))
   assert.ok(FALLBACK_SYSTEM.includes('标题栏'))
   assert.ok(FALLBACK_SYSTEM.includes('电池百分比'))
   const f = buildFallbackPrompt({ step: { goal: '点下一步', hint: '点右下角', action: 'click', anchor: { text: 'Next', near: 'Back' }, fallback: '右下角蓝色按钮' }, level: 2 })
